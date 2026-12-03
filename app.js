@@ -1,7 +1,7 @@
 'use strict';
 /* Farm Manager — offline single-phone farm records. Data lives in this browser's localStorage. */
 
-const APP_VERSION = '20';
+const APP_VERSION = '22';
 const KEY = 'farmapp.v1';
 const app = document.getElementById('app');
 
@@ -62,6 +62,7 @@ function normalize(d) {
   ['blocks', 'stock', 'records', 'power', 'txns', 'rates'].forEach(k => { if (!Array.isArray(d[k])) d[k] = []; });
   d.txns.forEach(t => { if (!t.currency) t.currency = (d.settings.currency || '').toUpperCase() === 'SLSH' ? 'SLSH' : 'USD'; if (t.rate === undefined) t.rate = ''; if (!Array.isArray(t.payments)) t.payments = []; });
   d.blocks.forEach(b => { if (!Array.isArray(b.history)) b.history = []; });
+  d.blocks.forEach(b => { if (b.nursery && !Array.isArray(b.nursery.batches)) b.nursery = nurNorm(b.nursery); (b.history || []).forEach(c => { if (c.nursery && !Array.isArray(c.nursery.batches)) c.nursery = nurNorm(c.nursery); }); });
   if (!Array.isArray(d.issues)) d.issues = [];
   d.issues.forEach(i => { if (!Array.isArray(i.photos)) i.photos = []; if (!Array.isArray(i.updates)) i.updates = []; i.updates.forEach(u => { if (!Array.isArray(u.photos)) u.photos = []; }); if (!i.status) i.status = 'active'; });
   normalizeLists(d);
@@ -354,7 +355,7 @@ function vFields() {
     return `<a class="card" href="#block/${b.id}">
       <div class="between" style="align-items:flex-start"><div class="col"><span class="s">${esc(b.name)} · ${fmt(num(b.areaHa))} ha${b.irrigation ? ' · ' + esc(b.irrigation) : ''}</span><h2 style="font-size:17px">${esc(b.crop || 'No crop set')}</h2></div>
       ${pe ? `<span class="badge b-warn">PHI to ${fd(pe)}</span>` : next && next.date <= today() ? `<span class="badge b-ok">Due today</span>` : ''}</div>
-      ${day != null ? `<div class="col" style="gap:6px"><div class="between s"><span>${esc(st ? st.name : 'No stage plan')}</span><span class="mono">Day ${day}${end ? ' / ' + end : ''}</span></div><div class="bar"><i style="width:${pct}%"></i></div></div>` : ''}
+      ${nurBadge(b)}${day != null && day >= 0 ? `<div class="col" style="gap:6px"><div class="between s"><span>${esc(st ? st.name : 'No stage plan')}</span><span class="mono">Day ${day}${end ? ' / ' + end : ''}</span></div><div class="bar"><i style="width:${pct}%"></i></div></div>` : ''}
       <div class="between" style="font-size:13px;border-top:1px solid var(--line2);padding-top:10px"><span>${next ? `Next: <strong>${esc(recTitle(next))}</strong> · ${fd(next.date)}` : '<span class="s">Nothing planned</span>'}</span>${oi ? `<span class="badge b-bad">${oi} problem${oi > 1 ? 's' : ''}</span>` : ''}</div></a>`;
   };
   const area = db.blocks.filter(isActive).reduce((a, b) => a + num(b.areaHa), 0);
@@ -368,7 +369,7 @@ function blockHeader(b) {
   const day = cropDay(b);
   return `${back('#fields', 'Fields')}
   <div class="between" style="align-items:flex-end"><div class="col"><span class="eyebrow">${esc(b.name)} · ${fmt(num(b.areaHa))} ha${b.irrigation ? ' · ' + esc(b.irrigation) : ''}</span><h1>${esc(b.crop || (b.status === 'fallow' ? 'Fallow' : 'No crop set'))}</h1></div><a class="ib" href="#blockedit/${b.id}" aria-label="Edit block">${ic('edit', 20)}</a></div>
-  <div class="tiles"><div class="tile"><span class="k">Planted</span><span class="v">${fd(b.planted)}</span></div><div class="tile"><span class="k">Crop day</span><span class="v">${day == null ? '—' : day}</span></div><div class="tile"><span class="k">Variety</span><span class="v">${esc(b.variety || '—')}</span></div></div>`;
+  <div class="tiles"><div class="tile"><span class="k">${nurOn(b.nursery) ? 'Transplanted' : 'Planted'}</span><span class="v">${fd(b.planted)}</span></div><div class="tile"><span class="k">${day != null && day < 0 ? 'Nursery day' : 'Crop day'}</span><span class="v">${day == null ? '—' : day < 0 && nurFirstSown(b.nursery) ? diff(nurFirstSown(b.nursery), today()) : day < 0 ? '—' : day}</span></div><div class="tile"><span class="k">Variety</span><span class="v">${esc(b.variety || '—')}</span></div></div>`;
 }
 function vBlock(id) {
   const b = blockById(id); if (!b) return vMissing();
@@ -381,6 +382,7 @@ function vBlock(id) {
   const cf = b.crop ? rangeFinance(b.id, curFrom(b), '9999-12-31') : null;
   const chips = ['all', 'spray', 'fertigation', 'scouting', 'irrigation', 'activity', 'task'].map(k => `<button class="chip ${ui.bfilter === k ? 'on' : ''}" data-act="bfilter" data-v="${k}" aria-pressed="${ui.bfilter === k}">${k === 'all' ? 'All' : k === 'activity' ? 'Activities' : TYPES[k]}</button>`).join('');
   return `${blockHeader(b)}
+  ${nurseryCard(b)}
   ${pe ? alertH('', 'clock', 'PHI active', `No harvest before ${fdl(pe)}`) : ''}
   ${cycleNeedsNew(b) ? `<a class="alert ok" href="#newcycle/${b.id}">${ic('leaf', 20, 2)}<span class="main"><span class="t">${b.status === 'harvested' ? 'Crop harvested' : 'Past the end of the season plan'}</span><span class="s">Finish this crop and start the next one in ${esc(b.name)}.</span></span></a>` : ''}
   ${cf && (cf.n || cf.inputs) ? `<div class="dark"><span class="k">This crop so far</span>${finSummary(cf, b)}</div>` : ''}
@@ -434,8 +436,8 @@ function vSeason(id) {
 
 /* ----- block edit ----- */
 function initBDraft(id) {
-  if (id === 'new') return { id: null, name: `Block ${String.fromCharCode(65 + db.blocks.length)}`, crop: '', variety: '', areaHa: '', irrigation: 'Drip', planted: today(), cycleDays: '', status: 'active', notes: '', stages: [] };
-  const b = blockById(id); return b ? JSON.parse(JSON.stringify(b)) : null;
+  if (id === 'new') return { id: null, name: `Block ${String.fromCharCode(65 + db.blocks.length)}`, crop: '', variety: '', areaHa: '', irrigation: 'Drip', planted: today(), cycleDays: '', status: 'active', notes: '', stages: [], nursery: NUR0() };
+  const b = blockById(id); if (!b) return null; const d = JSON.parse(JSON.stringify(b)); d.nursery = nurNorm(d.nursery); return d;
 }
 function vBlockEdit() {
   const d = bdraft; if (!d) return vMissing();
@@ -450,7 +452,8 @@ function vBlockEdit() {
     <div class="g2">${inp('name', 'Block name')}${inp('areaHa', 'Area (ha)', 'text', 'inputmode="decimal"')}</div>
     <div class="g2"><div class="f"><label for="b_crop">Crop</label><select id="b_crop" data-bf="crop" data-list="crops">${opts('crops', d.crop, 'No crop')}</select></div>${inp('variety', 'Variety')}</div>
     ${d.id && (blockById(d.id) || {}).crop ? `<div class="alert info">${ic('info', 20, 2)}<span class="main"><span class="t">Planting a different crop?</span><span class="s">Changing the crop or date here rewrites the current crop. To keep the old crop's history and profit separate, use <a href="#newcycle/${d.id}" style="color:inherit;font-weight:700">Finish crop &amp; start new</a>.</span></span></div>` : ''}
-    <div class="g2">${inp('planted', 'Planting / transplant date', 'date')}${inp('cycleDays', 'Crop cycle (days)', 'text', 'inputmode="numeric"')}</div>
+    <div class="g2">${inp('planted', nurOn(d.nursery) ? 'Transplanted to the field on' : 'Planting / transplant date', 'date')}${inp('cycleDays', 'Crop cycle (days)', 'text', 'inputmode="numeric"')}</div>
+    ${nurseryFields(d.nursery || NUR0(), 'bn', 'bnur', d.areaHa, 'transplant date')}
     <div class="g2"><div class="f"><label for="b_irrigation">Irrigation</label><select id="b_irrigation" data-bf="irrigation" data-list="irrigation">${opts('irrigation', d.irrigation, 'Not set')}</select></div>
       <div class="f"><label for="b_status">Status</label><select id="b_status" data-bf="status">${[['active', 'Active'], ['fallow', 'Fallow'], ['harvested', 'Harvested']].map(([v, l]) => `<option value="${v}" ${d.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
     <div class="f"><label for="b_notes">Notes</label><textarea id="b_notes" data-bf="notes">${esc(d.notes)}</textarea></div>
@@ -1183,6 +1186,7 @@ function vCycle(blockId, cid) {
   <div class="col"><span class="eyebrow">${esc(b.name)} · past crop</span><h1>${esc(c.crop || 'Fallow')}</h1></div>
   <div class="tiles"><div class="tile"><span class="k">Planted</span><span class="v">${fd(c.planted)}</span></div><div class="tile"><span class="k">Ended</span><span class="v">${fd(c.ended)}</span></div><div class="tile"><span class="k">Days</span><span class="v">${len == null ? '—' : len}</span></div></div>
   ${c.variety || c.notes ? `<p class="s" style="margin:0">${esc([c.variety ? 'Variety: ' + c.variety : '', c.notes].filter(Boolean).join(' · '))}</p>` : ''}
+  ${nurOn(c.nursery) ? `<div class="card" style="gap:6px"><span class="t">Nursery</span><span class="s" style="white-space:pre-line">${esc(nurLine(c.nursery, c.planted, c.areaHa || b.areaHa))}</span></div>` : ''}
   <div class="dark">${finSummary(f, b)}</div>
   <p class="sec">Records</p>${recs.length ? `<div class="list">${recs.map(r => r.status === 'done' ? doneRow(r, false) : taskRow(r, false)).join('')}</div>` : '<div class="empty">No records in this period.</div>'}
   ${(() => { const is = (db.issues || []).filter(i => i.blockId === b.id && i.date >= c.a && i.date <= c.z).sort(byDateDesc); return is.length ? `<p class="sec">Plant health</p><div class="list">${is.map(i => issueRow(i, false)).join('')}</div>` : ''; })()}
@@ -1192,7 +1196,7 @@ function vCycle(blockId, cid) {
 function initNC(b) {
   const sameStages = b.stages && b.stages.length;
   const y = addDays(today(), -1), ended = b.crop && b.planted && b.planted > y ? b.planted : y;
-  return { ended, crop: '', variety: '', planted: addDays(ended, 1) > today() ? addDays(ended, 1) : today(), cycleDays: '', stagesMode: sameStages ? 'same' : 'generic', next: 'plant', notes: '' };
+  return { ended, crop: '', variety: '', planted: addDays(ended, 1) > today() ? addDays(ended, 1) : today(), cycleDays: '', stagesMode: sameStages ? 'same' : 'generic', next: 'plant', notes: '', nursery: NUR0() };
 }
 function vNewCycle(id) {
   const b = blockById(id); if (!b || !ncdraft) return vMissing();
@@ -1210,7 +1214,8 @@ function vNewCycle(id) {
       <div class="seg" role="group" aria-label="Next"><button type="button" class="${d.next === 'plant' ? 'on' : ''}" data-act="ncnext" data-v="plant" aria-pressed="${d.next === 'plant'}">Plant a new crop</button><button type="button" class="${d.next === 'fallow' ? 'on' : ''}" data-act="ncnext" data-v="fallow" aria-pressed="${d.next === 'fallow'}">Leave fallow</button></div>
       ${d.next === 'plant' ? `
       <div class="g2"><div class="f"><label for="nc_crop">Crop</label><select id="nc_crop" data-nf="crop" data-list="crops">${opts('crops', d.crop, 'Choose crop…')}</select></div>${fld('variety', 'Variety')}</div>
-      <div class="g2">${fld('planted', 'Planting / transplant date', '', 'date')}${fld('cycleDays', 'Crop cycle (days)', 'inputmode="numeric"')}</div>
+      <div class="g2">${fld('planted', nurOn(d.nursery) ? 'Transplanted to the field on' : 'Planting / transplant date', '', 'date')}${fld('cycleDays', 'Crop cycle (days)', 'inputmode="numeric"')}</div>
+      ${nurseryFields(d.nursery || NUR0(), 'nn', 'ncnur', b.areaHa, 'transplant date')}
       <div class="f"><label for="nc_stages">Growth stages</label><select id="nc_stages" data-nf="stagesMode">${[['same', 'Same as previous crop'], ['tomato', 'Tomato template'], ['generic', '5 stages from cycle length'], ['none', 'None for now']].filter(([v]) => v !== 'same' || (b.stages && b.stages.length)).map(([v, l]) => `<option value="${v}" ${d.stagesMode === v ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="hint">You can edit stages afterwards in Edit block.</span></div>` : `<span class="s">The block will show as fallow. Use "Start a new crop" on the block when you plant again.</span>`}
       ${fld('notes', 'Notes for the new period (optional)')}</div>
     <button class="btn pri block" data-act="ncsave">${d.next === 'plant' ? 'Start new crop' : hasCrop ? 'Close crop, leave fallow' : 'Save'}</button>
@@ -1566,7 +1571,7 @@ function localAnswer(raw, selBlock) {
   if (has(/\b(how old|age|days after|dat|das|crop day|growth stage|what stage|when (did i|was|were) .*(plant|transplant|sow))/)) {
     const bs = (blocks.length ? blocks : db.blocks).filter(b => b.planted);
     if (!bs.length) return out('No planting date found', P(`${esc(scope)}: no planting date is saved. Add it in Fields → Edit block.`));
-    return out('Crop age', bs.map(b => { const d = cropDay(b), st = currentStage(b), end = planEnd(b); return P(`<strong>${esc(blockLabel(b))}</strong>${b.variety ? ' (' + esc(b.variety) + ')' : ''}: planted ${fdy(b.planted)} → <strong>day ${d}</strong> (${Math.floor(d / 7)} weeks ${d % 7} days)${st ? ' · stage: ' + esc(st.name) : ''}${end ? ' · plan ends day ' + end : ''}`); }).join(''), 'Calculated from each block\'s planting date and today\'s date. A block holds one planting date: if one field has batches transplanted on different days, keep each batch as its own block so every age is exact. No AI was used.');
+    return out('Crop age', bs.map(b => { const d = cropDay(b), st = currentStage(b), end = planEnd(b); return P(`<strong>${esc(blockLabel(b))}</strong>${b.variety ? ' (' + esc(b.variety) + ')' : ''}: ${nurOn(b.nursery) && nurFirstSown(b.nursery) ? nbs(b.nursery).filter(x => x.sown).map((x, i, A) => `${A.length > 1 ? 'batch ' + (i + 1) + ' ' : ''}sown ${fdy(x.sown)} (<strong>${diff(x.sown, today())} days after sowing</strong>${x.tdate && x.tdate !== b.planted ? `, transplanted ${fdy(x.tdate)}${x.tdate <= today() ? ' → day ' + diff(x.tdate, today()) : ''}` : ''})`).join('; ') + ', ' : ''}${d < 0 ? `transplanting planned ${fdy(b.planted)}` : `${nurOn(b.nursery) ? 'transplanted' : 'planted'} ${fdy(b.planted)} → <strong>day ${d}</strong> (${Math.floor(d / 7)} weeks ${d % 7} days)`}${st ? ' · stage: ' + esc(st.name) : ''}${end ? ' · plan ends day ' + end : ''}`); }).join(''), 'Calculated from each block\'s planting date and today\'s date. A block holds one planting date: if one field has batches transplanted on different days, keep each batch as its own block so every age is exact. No AI was used.');
   }
 
   if (has(/\b(stock|inventory|how much|do i have|have i got|left|remaining|low|expir\w*|reorder)\b/)) {
@@ -1613,7 +1618,8 @@ function buildContext(a) {
     const day = cropDay(b), st = currentStage(b), from = curFrom(b);
     const done = db.records.filter(r => r.blockId === b.id && r.status === 'done');
     L1.push(`Block: ${b.name}, ${fmt(num(b.areaHa))} ha${b.irrigation ? ', ' + b.irrigation + ' irrigation' : ''}${found}.`);
-    L1.push(b.crop ? `Crop: ${b.crop}${b.variety ? ' (' + b.variety + ')' : ''}, planted ${fdy(b.planted)}${day != null ? `, crop day ${day}` : ''}${st ? `, stage: ${st.name}` : ''}.` : 'No crop recorded on this block.');
+    L1.push(b.crop ? `Crop: ${b.crop}${b.variety ? ' (' + b.variety + ')' : ''}, ${nurOn(b.nursery) ? 'transplanted' : 'planted'} ${fdy(b.planted)}${day != null && day >= 0 ? `, crop day ${day}` : day != null ? ', still in the nursery' : ''}${st ? `, stage: ${st.name}` : ''}.` : 'No crop recorded on this block.');
+    if (b.crop && nurOn(b.nursery)) L1.push('Nursery: ' + nurLine(b.nursery, b.planted, b.areaHa).replace(/\n/g, '. ') + (nurFirstSown(b.nursery) ? `. Days after sowing: ${nbs(b.nursery).filter(x => x.sown).map(x => diff(x.sown, today())).join(', ')}` : '') + '.');
     if (T.has('pest')) {
       const sp = done.filter(r => r.type === 'spray' && r.date >= from).sort(byDateDesc);
       if (sp.length) {
@@ -2273,7 +2279,7 @@ function reportHtml(b, r) {
     h += `<h2>Field summary</h2><div class="kv">
       <div><span>Area</span><b>${fmt(num(b.areaHa))} ha</b></div><div><span>Irrigation</span><b>${esc(b.irrigation || '—')}</b></div><div><span>Status</span><b>${b.status === 'fallow' ? 'Fallow' : b.status === 'harvested' ? 'Harvested' : 'Growing'}</b></div>
       <div><span>Current crop</span><b>${esc(b.crop || '—')}${b.variety ? ' · ' + esc(b.variety) : ''}</b></div><div><span>Planted</span><b>${b.planted ? fdy(b.planted) : '—'}</b></div><div><span>Crop day / stage</span><b>${day != null ? day : '—'}${st ? ' · ' + esc(st.name) : ''}</b></div></div>
-      ${pe ? `<p>Pre-harvest interval active: no harvest before <b>${fdy(pe)}</b>.</p>` : ''}${b.notes ? `<p class="sub">${esc(b.notes)}</p>` : ''}`;
+      ${nurOn(b.nursery) ? `<p><b>Nursery:</b> ${esc(nurLine(b.nursery, b.planted, b.areaHa)).replace(/\n/g, '<br>')}</p>` : ''}${pe ? `<p>Pre-harvest interval active: no harvest before <b>${fdy(pe)}</b>.</p>` : ''}${b.notes ? `<p class="sub">${esc(b.notes)}</p>` : ''}`;
     const crops = [...cycleRanges(b).map(c => [c.crop || 'Fallow', c.variety, c.planted, c.ended]), ...(b.crop ? [[b.crop, b.variety, b.planted, '']] : [])];
     if (crops.length > 1 || (crops.length === 1 && crops[0][3])) h += `<table><tr><th>Crop</th><th>Variety</th><th>Planted</th><th>Ended</th><th>Days</th></tr>${crops.map(c => `<tr><td>${esc(c[0])}</td><td>${esc(c[1] || '')}</td><td>${c[2] ? fdy(c[2]) : ''}</td><td>${c[3] ? fdy(c[3]) : 'growing'}</td><td>${c[2] ? diff(c[2], c[3] || today()) : ''}</td></tr>`).join('')}</table>`;
     const cnt = t => recs.filter(x => x.type === t && x.status === 'done');
@@ -2532,6 +2538,7 @@ const ACTS = {
       if (!d.crop) return toast('Choose the new crop.');
       if (!d.planted) return toast('Enter the planting date.');
       if (hasCrop && d.planted <= d.ended) return toast('Plant the new crop after the old one ended (the next day at the earliest).');
+      { const e = nurValidate(d.nursery, d.planted); if (e) return toast(e); }
     }
     const open = db.records.filter(r => r.blockId === b.id && r.status === 'planned');
     if (hasCrop && open.length && await ask(`${open.length} planned record(s) are still open on ${b.name} (e.g. ${recTitle(open[0])}). Delete them? Choose Cancel to keep them.`, 'Delete them')) {
@@ -2540,14 +2547,14 @@ const ACTS = {
     const prevStages = b.stages || [];
     if (hasCrop) {
       b.history = b.history || [];
-      b.history.push({ id: uid(), crop: b.crop, variety: b.variety, planted: b.planted, ended: d.ended, from: b.cycleFrom || '', cycleDays: b.cycleDays, stages: JSON.parse(JSON.stringify(prevStages)), notes: b.notes || '' });
+      b.history.push({ id: uid(), crop: b.crop, variety: b.variety, planted: b.planted, ended: d.ended, from: b.cycleFrom || '', cycleDays: b.cycleDays, stages: JSON.parse(JSON.stringify(prevStages)), notes: b.notes || '', nursery: nurOn(b.nursery) ? JSON.parse(JSON.stringify(b.nursery)) : undefined, areaHa: b.areaHa });
       b.cycleFrom = addDays(d.ended, 1);
     }
     if (d.next === 'plant') {
-      b.crop = d.crop; b.variety = d.variety; b.planted = d.planted; b.cycleDays = d.cycleDays === '' ? '' : num(d.cycleDays); b.status = 'active';
+      b.crop = d.crop; b.variety = d.variety; b.planted = d.planted; b.nursery = nurClean(d.nursery); b.cycleDays = d.cycleDays === '' ? '' : num(d.cycleDays); b.status = 'active';
       b.stages = d.stagesMode === 'same' ? JSON.parse(JSON.stringify(prevStages)) : d.stagesMode === 'tomato' ? tomatoStages() : d.stagesMode === 'generic' ? genericStages(d.cycleDays || 100) : [];
       if (d.stagesMode === 'tomato' && !num(b.cycleDays)) b.cycleDays = 120;
-    } else { b.crop = ''; b.variety = ''; b.planted = ''; b.cycleDays = ''; b.stages = []; b.status = 'fallow'; }
+    } else { b.crop = ''; b.variety = ''; b.planted = ''; b.cycleDays = ''; b.stages = []; b.status = 'fallow'; b.nursery = NUR0(); }
     b.notes = d.notes || '';
     ui.bscope = 'current';
     save(); ncdraftKey = null; toast(d.next === 'plant' ? `${b.name}: ${b.crop} started` : `${b.name} is now fallow`); go('#block/' + b.id);
@@ -2616,7 +2623,8 @@ const ACTS = {
     if (!(num(d.areaHa) > 0)) return toast('Enter the block area in hectares.');
     const bad = d.stages.find(s => !String(s.name).trim() || num(s.end) < num(s.start));
     if (bad) return toast('Each stage needs a name and an end day after its start day.');
-    const b = JSON.parse(JSON.stringify(d));
+    { const e = nurValidate(d.nursery, d.planted); if (e) return toast(e); }
+    const b = JSON.parse(JSON.stringify(d)); b.nursery = nurClean(b.nursery);
     b.areaHa = num(b.areaHa); b.cycleDays = b.cycleDays === '' ? '' : num(b.cycleDays);
     b.stages = b.stages.map(s => ({ ...s, start: num(s.start), end: num(s.end) })).sort((a, c) => a.start - c.start);
     if (b.id) { const i = db.blocks.findIndex(x => x.id === b.id); db.blocks[i] = b; } else { b.id = uid(); db.blocks.push(b); }
@@ -3294,6 +3302,128 @@ function reminderCard() {
     ${perm === 'default' ? `<button class="btn pri" data-act="notifallow">Allow notifications</button>` : perm === 'granted' ? `<button class="btn" data-act="notiftest">Send a test notification</button>` : ''}
     <span class="hint">Set a reminder on any planned task (On the day, or 1–3 days before). You are notified when the app is open or in the background. When it is fully closed, Android may still check about once or twice a day if the app is installed, but the phone decides when, so it is not exact. For an alarm at an exact time, use <strong>Add to Google Calendar</strong> on the task.</span></div>`;
 }
+
+/* ---------- nursery stage: one or more sowing batches per field (seeds sown, germinated, transplanted) ---------- */
+/* function declarations so the data migration at start-up can use them */
+function NB0(o = {}) { return Object.assign({ sown: '', tdate: '', trays: '', cells: '', seeds: '', germinated: '', transplanted: '' }, o); }
+function NUR0() { return { on: false, batches: [NB0()] }; }
+const nurOn = n => !!(n && n.on);
+/* older versions kept one batch directly on the nursery object */
+function nurNorm(n) {
+  if (!n) return NUR0();
+  if (!Array.isArray(n.batches)) { const b = NB0(); ['sown', 'trays', 'cells', 'seeds', 'germinated', 'transplanted'].forEach(k => { if (n[k] != null) b[k] = n[k]; }); return { on: !!n.on, batches: [b] }; }
+  if (!n.batches.length) n.batches = [NB0()];
+  n.batches = n.batches.map(b => NB0(b)); return n;
+}
+const nbs = n => nurOn(n) ? nurNorm(n).batches : [];
+const nurFirstSown = n => nbs(n).map(b => b.sown).filter(Boolean).sort()[0] || '';
+const nbT = (b, planted) => b.tdate || planted || '';
+function nurTotals(n) {
+  const L = nbs(n), sum = k => L.reduce((a, b) => a + (b[k] === '' ? 0 : num(b[k])), 0), all = k => L.length && L.every(b => b[k] !== '');
+  return { seeds: sum('seeds'), germ: sum('germinated'), trans: sum('transplanted'), hasS: L.some(b => b.seeds !== ''), allG: all('germinated'), allT: all('transplanted'), anyG: L.some(b => b.germinated !== ''), anyT: L.some(b => b.transplanted !== '') };
+}
+function nurStatsText(n, areaHa) {
+  if (!nurOn(n)) return '';
+  const T = nurTotals(n), a = num(areaHa), p = v => fmt(Math.round(v * 10) / 10) + '%', parts = [], many = nbs(n).length > 1;
+  const gs = nbs(n).filter(b => b.germinated !== '' && num(b.seeds)), ts = nbs(n).filter(b => b.transplanted !== '' && b.germinated !== '' && num(b.germinated));
+  const S = gs.reduce((x, b) => x + num(b.seeds), 0), G = gs.reduce((x, b) => x + num(b.germinated), 0), G2 = ts.reduce((x, b) => x + num(b.germinated), 0), T2 = ts.reduce((x, b) => x + num(b.transplanted), 0);
+  if (S) parts.push(`${many ? 'Overall germination' : 'Germination'} ${p(G / S * 100)}`);
+  if (G2) parts.push(`${p(T2 / G2 * 100)} of germinated plants transplanted`);
+  const os = nbs(n).filter(b => b.transplanted !== '' && num(b.seeds)), OS = os.reduce((x, b) => x + num(b.seeds), 0);
+  if (OS) parts.push(`${p(os.reduce((x, b) => x + num(b.transplanted), 0) / OS * 100)} of seeds became field plants`);
+  if (a && T.trans) parts.push(`${Math.round(T.trans / a).toLocaleString('en-US')} plants/ha (${fmt(Math.round(T.trans / a / 100) / 100)} per m²)`);
+  return parts.join(' · ');
+}
+const nbGerm = b => num(b.seeds) && b.germinated !== '' ? ` (${fmt(Math.round(num(b.germinated) / num(b.seeds) * 1000) / 10)}%)` : '';
+function nbLine(b, planted) {
+  const td = nbT(b, planted);
+  return [b.sown ? `sown ${fdy(b.sown)}` : 'sowing date not set', b.trays ? `${fmt(num(b.trays))} trays${b.cells ? ' × ' + fmt(num(b.cells)) : ''}` : '', b.seeds !== '' ? `${num(b.seeds).toLocaleString('en-US')} seeds` : '', b.germinated !== '' ? `${num(b.germinated).toLocaleString('en-US')} germinated${nbGerm(b)}` : '', b.transplanted !== '' ? `${num(b.transplanted).toLocaleString('en-US')} transplanted` : '', td ? (td > today() ? `transplant planned ${fdy(td)}` : `transplanted ${fdy(td)}`) : '', b.sown && td ? `${diff(b.sown, td)} days in nursery` : ''].filter(Boolean).join(' · ');
+}
+function nurLine(n, planted, areaHa) {
+  if (!nurOn(n)) return '';
+  const L = nbs(n), T = nurTotals(n), st = nurStatsText(n, areaHa);
+  const head = L.length > 1 ? `${L.length} nursery batches · ${T.hasS ? T.seeds.toLocaleString('en-US') + ' seeds' : ''}${T.anyG ? ' · ' + T.germ.toLocaleString('en-US') + ' germinated' : ''}${T.anyT ? ' · ' + T.trans.toLocaleString('en-US') + ' transplanted' : ''}` : '';
+  const lines = L.map((b, i) => (L.length > 1 ? `Batch ${i + 1}: ` : 'Raised in nursery: ') + nbLine(b, planted));
+  return [head, ...lines, st].filter(Boolean).join('\n');
+}
+function nurseryFields(n0, attr, act, areaHa, plantedLabel) {
+  const n = nurNorm(n0), on = nurOn(n), L = n.batches;
+  const fld = (i, k, label, extra = '', type = 'text') => `<div class="f"><label for="${attr}_${k}${i}">${label}</label><input id="${attr}_${k}${i}" type="${type}" data-${attr}="${i}|${k}" value="${esc(L[i][k])}" ${extra}></div>`;
+  const batch = (b, i) => `<div class="stagerow" style="gap:10px">
+      <div class="between"><span class="lbl">${L.length > 1 ? `Batch ${i + 1}` : 'Sowing'}<span class="s" id="${attr}_g${i}">${nbGerm(b) ? ' · germination' + nbGerm(b) : ''}</span></span>${L.length > 1 ? `<button type="button" class="btn sm danger" data-act="${act}del" data-i="${i}">Remove</button>` : ''}</div>
+      <div class="g2">${fld(i, 'sown', 'Sown in trays on', '', 'date')}${fld(i, 'tdate', 'Transplanted on', 'placeholder=""', 'date')}</div>
+      <div class="g3">${fld(i, 'trays', 'Trays', 'inputmode="numeric" placeholder="optional"')}${fld(i, 'cells', 'Cells / tray', 'inputmode="numeric" placeholder="e.g. 104"')}${fld(i, 'seeds', 'Seeds sown', 'inputmode="numeric"')}</div>
+      <div class="g2">${fld(i, 'germinated', 'Plants germinated', 'inputmode="numeric" placeholder="count later"')}${fld(i, 'transplanted', 'Plants transplanted', 'inputmode="numeric" placeholder="count later"')}</div></div>`;
+  return `<div class="card" style="gap:10px"><span class="t">Nursery</span>
+    <div class="seg" role="group" aria-label="Nursery"><button type="button" class="${!on ? 'on' : ''}" data-act="${act}" data-v="0" aria-pressed="${!on}">Direct sown / bought plants</button><button type="button" class="${on ? 'on' : ''}" data-act="${act}" data-v="1" aria-pressed="${on}">Raised in our nursery</button></div>
+    ${on ? `${L.map(batch).join('')}
+      <button type="button" class="btn sm" data-act="${act}add" style="align-self:flex-start">${ic('plus', 16, 2.2)}Add another sowing date</button>
+      <span class="hint" id="${attr}_stats">${nurStatsText(n, areaHa) || 'Germination and transplant rates appear here as you fill in the counts. You can add the counts later by editing the block.'}</span>
+      <span class="hint">Use a separate batch for each sowing date when you stagger the nursery for the same field. Leave a batch's "Transplanted on" empty if it went out on the ${esc(plantedLabel)} above; crop days and growth stages count from that date.</span>` : ''}</div>`;
+}
+function nurSeedsFromTrays(b, changed) {
+  if ((changed === 'trays' || changed === 'cells') && num(b.trays) && num(b.cells) && (b.seeds === '' || b._auto)) { b.seeds = String(num(b.trays) * num(b.cells)); b._auto = true; return true; }
+  if (changed === 'seeds') b._auto = false;
+  return false;
+}
+function nurValidate(n, planted) { const m = nurValidate0(n, planted); return m ? m[0].toUpperCase() + m.slice(1) : ''; }
+function nurValidate0(n, planted) {
+  if (!nurOn(n)) return '';
+  const L = nurNorm(n).batches;
+  for (let i = 0; i < L.length; i++) {
+    const b = L[i], tag = L.length > 1 ? `Batch ${i + 1}: ` : '', td = nbT(b, planted);
+    if (!b.sown) return tag + 'enter the date the seeds were sown in the nursery.';
+    if (td && b.sown > td) return tag + 'the sowing date is after the transplant date.';
+    const s = b.seeds === '' ? null : num(b.seeds), g = b.germinated === '' ? null : num(b.germinated), t = b.transplanted === '' ? null : num(b.transplanted);
+    if ([s, g, t].some(v => v != null && v < 0)) return tag + 'counts cannot be negative.';
+    if (s != null && g != null && g > s) return tag + 'more plants germinated than seeds sown — check the counts.';
+    if (g != null && t != null && t > g) return tag + 'more plants transplanted than germinated — check the counts.';
+  }
+  return '';
+}
+function nurClean(n) {
+  if (!nurOn(n)) return { on: false, batches: [] };
+  const L = nurNorm(n).batches.map(b => { const o = { sown: b.sown || '', tdate: b.tdate || '' }; ['trays', 'cells', 'seeds', 'germinated', 'transplanted'].forEach(k => { o[k] = b[k] === '' || b[k] == null ? '' : Math.round(num(b[k])); }); return o; }).sort((a, c) => (a.sown || '9').localeCompare(c.sown || '9'));
+  return { on: true, batches: L };
+}
+function nurInNursery(b) { if (!nurOn(b.nursery)) return null; const t = today(), wait = nbs(b.nursery).filter(x => x.sown && x.sown <= t && nbT(x, b.planted) > t); return wait.length ? wait : null; }
+function nurseryCard(b) {
+  const n = b.nursery; if (!nurOn(n)) return '';
+  const wait = nurInNursery(b), L = nbs(n), missing = L.some(x => nbT(x, b.planted) <= today() && (x.germinated === '' || x.transplanted === ''));
+  return `<div class="card" style="gap:6px"><div class="between"><span class="t">Nursery</span>${wait ? `<span class="badge b-water">${wait.length > 1 || L.length > 1 ? wait.length + ' batch' + (wait.length > 1 ? 'es' : '') + ' in nursery' : 'In nursery · day ' + diff(wait[0].sown, today())}</span>` : ''}</div>
+    <span class="s" style="white-space:pre-line">${esc(nurLine(n, b.planted, b.areaHa))}</span>
+    ${missing ? `<a class="s" href="#blockedit/${b.id}" style="min-height:36px;display:flex;align-items:center">Add the germination / transplant counts</a>` : ''}</div>`;
+}
+function nurBadge(b) {
+  const w = nurInNursery(b); if (!w) return '';
+  return `<span class="badge b-water" style="align-self:flex-start">${w.length > 1 ? `${w.length} nursery batches waiting` : `In nursery · day ${diff(w[0].sown, today())}`} · transplant ${fd(nbT(w[0], b.planted))}</span>`;
+}
+function nurToggle(dr, on) {
+  dr.nursery = nurNorm(dr.nursery); dr.nursery.on = on;
+  if (on && !dr.nursery.batches[0].sown && dr.planted) dr.nursery.batches[0].sown = addDays(dr.planted, -28);
+  render();
+}
+function nurAdd(dr) {
+  dr.nursery = nurNorm(dr.nursery); const L = dr.nursery.batches, last = L[L.length - 1] || NB0();
+  L.push(NB0({ sown: last.sown ? addDays(last.sown, 7) : '', trays: last.trays, cells: last.cells, seeds: last.trays && last.cells ? String(num(last.trays) * num(last.cells)) : '' }));
+  render();
+}
+function nurDel(dr, i) { dr.nursery = nurNorm(dr.nursery); dr.nursery.batches.splice(i, 1); if (!dr.nursery.batches.length) dr.nursery.batches.push(NB0()); render(); }
+Object.assign(ACTS, {
+  bnur: el => nurToggle(bdraft, el.dataset.v === '1'), ncnur: el => nurToggle(ncdraft, el.dataset.v === '1'),
+  bnuradd: () => nurAdd(bdraft), ncnuradd: () => nurAdd(ncdraft),
+  bnurdel: el => nurDel(bdraft, +el.dataset.i), ncnurdel: el => nurDel(ncdraft, +el.dataset.i)
+});
+document.addEventListener('input', e => {
+  const el = e.target, d = el.dataset; if (!d) return;
+  const pair = d.bn !== undefined && bdraft ? [bdraft, 'bn', d.bn, bdraft.areaHa] : d.nn !== undefined && ncdraft ? [ncdraft, 'nn', d.nn, (blockById(route().parts[1]) || {}).areaHa] : null;
+  if (!pair) return;
+  const [dr, attr, ref, area] = pair, [i, k] = ref.split('|');
+  dr.nursery = nurNorm(dr.nursery); const b = dr.nursery.batches[+i]; if (!b) return; b[k] = el.value;
+  if (nurSeedsFromTrays(b, k)) { const s = document.getElementById(attr + '_seeds' + i); if (s) s.value = b.seeds; }
+  const g = document.getElementById(attr + '_g' + i); if (g) g.textContent = nbGerm(b) ? ' · germination' + nbGerm(b) : '';
+  const st = document.getElementById(attr + '_stats'); if (st) st.textContent = nurStatsText(dr.nursery, area) || 'Germination and transplant rates appear here as you fill in the counts.';
+});
 
 /* ---------- AI actions ---------- */
 function tinyTestImage() {
