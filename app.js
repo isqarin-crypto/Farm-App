@@ -1,7 +1,7 @@
 'use strict';
 /* Farm Manager — offline single-phone farm records. Data lives in this browser's localStorage. */
 
-const APP_VERSION = '25';
+const APP_VERSION = '26';
 const KEY = 'farmapp.v1';
 const app = document.getElementById('app');
 
@@ -248,7 +248,7 @@ function lastSprays(blockId, excludeId, beforeDate) {
 }
 
 /* ---------- ui state ---------- */
-const ui = { speriod: 'all', hfilter: 'open', hblock: '', bscope: 'current', bfilter: 'all', rfilter: 'all', cat: 'all', q: '', mperiod: 'month', rpperiod: 'year', dtab: 'recv', dq: '', rcur: (db.settings.repCur === 'SLSH' ? 'SLSH' : 'USD'), rateOpen: false };
+const ui = { smcrop: '', speriod: 'all', hfilter: 'open', hblock: '', bscope: 'current', bfilter: 'all', rfilter: 'all', cat: 'all', q: '', mperiod: 'month', rpperiod: 'year', dtab: 'recv', dq: '', rcur: (db.settings.repCur === 'SLSH' ? 'SLSH' : 'USD'), rateOpen: false };
 let tdraft = null, tdraftKey = null;
 let draft = null, draftKey = null, bdraft = null, bdraftKey = null, installEvt = null;
 let toastT;
@@ -1140,6 +1140,36 @@ function vDebts() {
   <p class="hint">Balances stay in the currency of the sale or purchase. Open a transaction to record a payment.</p>`;
 }
 
+/* ---------- sales by crop and month ---------- */
+const saleCrop = t => t.crop || (t.blockId && blockById(t.blockId) ? snapFor(blockById(t.blockId), t.date).crop : '') || '';
+const isSaleTx = t => t.kind === 'income' && num(t.qty) > 0;
+function salesByMonth(list, crop) {
+  const rows = {};
+  list.filter(t => isSaleTx(t) && (!crop || saleCrop(t) === crop)).forEach(t => {
+    const ym = t.date.slice(0, 7), r = rows[ym] || (rows[ym] = { ym, units: {}, kg: 0, kgMiss: 0, net: 0, miss: 0, n: 0 });
+    r.n++; r.units[t.unit || 'unit'] = (r.units[t.unit || 'unit'] || 0) + num(t.qty);
+    const k = txnKg(t); if (k == null) r.kgMiss++; else r.kg += k;
+    const v = toRep(t); if (v == null) r.miss++; else r.net += v;
+  });
+  return Object.values(rows).sort((a, b) => b.ym.localeCompare(a.ym));
+}
+const ymLabel = ym => new Date(ym + '-01T00:00:00').toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
+function salesMonthCard(list) {
+  const crops = [...new Set(list.filter(isSaleTx).map(saleCrop).filter(Boolean))].sort();
+  if (!crops.length && !list.some(isSaleTx)) return '';
+  const crop = crops.includes(ui.smcrop) ? ui.smcrop : '', rows = salesByMonth(list, crop);
+  const tot = rows.reduce((a, r) => { Object.entries(r.units).forEach(([u, q]) => { a.units[u] = (a.units[u] || 0) + q; }); a.kg += r.kg; a.net += r.net; a.n += r.n; return a; }, { units: {}, kg: 0, net: 0, n: 0 });
+  const uTxt = u => Object.entries(u).sort((a, b) => b[1] - a[1]).map(([k, q]) => `<strong>${fmt(r2(q))}</strong> ${esc(k)}`).join('<br>');
+  const perUnit = r => { const e = Object.entries(r.units); return e.length === 1 && e[0][0] !== 'kg' && r.net ? `${money(r.net / e[0][1])}/${esc(e[0][0])}` : ''; };
+  return `<div class="card" style="gap:10px"><div class="between"><span class="t">Sales by crop and month</span></div>
+    <div class="f"><label for="sm_crop">Crop</label><select id="sm_crop" data-ui="smcrop"><option value="">All crops</option>${crops.map(c => `<option ${c === crop ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+    ${rows.length ? `<div style="overflow-x:auto"><table class="mtable" style="width:100%;border-collapse:collapse;font-size:13px">
+      <tr style="text-align:left;color:var(--mut)"><th style="padding:6px 4px">Month</th><th style="padding:6px 4px">Sold</th><th style="padding:6px 4px;text-align:right">kg</th><th style="padding:6px 4px;text-align:right">Net income</th></tr>
+      ${rows.map(r => `<tr style="border-top:1px solid var(--line2)"><td style="padding:8px 4px;white-space:nowrap">${ymLabel(r.ym)}</td><td style="padding:8px 4px">${uTxt(r.units)}${perUnit(r) ? `<br><span class="s">${perUnit(r)}</span>` : ''}</td><td style="padding:8px 4px;text-align:right" class="mono">${r.kg ? kgFmt(r.kg) : '—'}${r.kgMiss ? '*' : ''}</td><td style="padding:8px 4px;text-align:right;white-space:nowrap" class="mono">${money(r.net)}${r.miss ? '*' : ''}${r.kg && r.net ? `<br><span class="s">${money(r.net / r.kg)}/kg</span>` : ''}</td></tr>`).join('')}
+      <tr style="border-top:2px solid var(--line);font-weight:700"><td style="padding:8px 4px">Total</td><td style="padding:8px 4px">${uTxt(tot.units)}</td><td style="padding:8px 4px;text-align:right" class="mono">${tot.kg ? kgFmt(tot.kg) : '—'}</td><td style="padding:8px 4px;text-align:right" class="mono">${money(tot.net)}</td></tr></table></div>
+      <span class="hint">${tot.n} sale${tot.n === 1 ? '' : 's'} with a quantity${crop ? ' of ' + esc(crop) : ''} in ${PERIODS[ui.rpperiod].toLowerCase()}. Net income is after transport, commission and unloading. * some sales have no unit weight or exchange rate.</span>`
+    : `<div class="empty">No ${crop ? esc(crop) + ' ' : ''}sales with a quantity in this period.</div>`}</div>`;
+}
 function vReports() {
   const list = txnsIn(ui.rpperiod), tt = totals(list);
   const byCat = kind => { const m = {}; list.filter(t => t.kind === kind).forEach(t => { const v = toRep(t); if (v != null) m[t.category] = (m[t.category] || 0) + v; }); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
@@ -1163,6 +1193,7 @@ function vReports() {
     <div role="img" aria-label="Monthly income and costs for the last six months in ${ui.rcur}" style="height:110px;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;align-items:end">${months.map(m => `<div style="display:flex;gap:2px;align-items:end;height:100%"><i style="flex:1;height:${m.inc / mmax * 100}%;min-height:2px;background:var(--acc);border-radius:3px 3px 0 0;display:block" title="Income ${money(m.inc)}"></i><i style="flex:1;height:${m.exp / mmax * 100}%;min-height:2px;background:var(--sun);border-radius:3px 3px 0 0;display:block" title="Costs ${money(m.exp)}"></i></div>`).join('')}</div>
     <div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px" class="mono s">${months.map(m => `<span style="text-align:center;font-size:11px">${m.label}</span>`).join('')}</div></div>
   <div class="card"><span class="t">Costs by category</span>${bars(byCat('expense'), 'var(--sun)')}</div>
+  ${salesMonthCard(list)}
   <div class="card"><span class="t">Income by category</span>${bars(byCat('income'), 'var(--acc)')}</div>
   ${(() => { const sl = list.filter(t => t.kind === 'income' && isSaleCat(t.category)); const conv_ = (t, v) => { const r = num(t.amount) ? toRep(t) : null; return r == null ? 0 : r * v / num(t.amount); }; const G = sl.reduce((a, t) => a + conv_(t, saleGross(t)), 0); if (!G) return ''; const D = SALE_DED.map(([k, l]) => [l, sl.reduce((a, t) => a + conv_(t, num(t[k])), 0)]), Dt = D.reduce((a, x) => a + x[1], 0);
     return `<div class="card"><span class="t">Sales: selling price to net</span><div class="between s"><span>Selling price</span><span class="mono">${money(G)}</span></div>${D.map(([l, v]) => `<div class="between s"><span>Less ${l.toLowerCase()}</span><span class="mono">− ${money(v)}</span></div>`).join('')}<div class="between"><span class="t">Net sales</span><span class="mono" style="font-weight:700">${money(G - Dt)}</span></div><span class="hint">Selling costs are ${fmt(Dt / G * 100)}% of the selling price. Income above and block margins use the net amount.</span></div>`; })()}
@@ -1572,20 +1603,26 @@ function localAnswer(raw, selBlock) {
   const mm = q.match(/\b(\d+(?:\.\d+)?) ?mm\b/);
   if (mm && blocks.length) return out('Irrigation volume', blocks.map(b => P(`<strong>${esc(b.name)}</strong> (${fmt(num(b.areaHa))} ha): ${mm[1]} mm = <strong>${fmt(num(mm[1]) * num(b.areaHa) * 10)} m³</strong> (${Math.round(num(mm[1]) * num(b.areaHa) * 10000).toLocaleString('en-US')} L)`)).join(''), 'Calculated on this phone: 1 mm over 1 ha = 10 m³. This is the depth over the whole block area; with drip, the wetted strip and system efficiency change what you need to pump.');
 
-  if (has(/\b(spend|spent|expenses?|costs?|sales?|sold|revenue|income|earn(ed)?|profit|margin|owe[sd]?|debts?)\b/)) {
+  if (has(/\b(spend|spent|expenses?|costs?|sales?|sold|sell|selling|revenue|income|earn(ed)?|profit|margin|owe[sd]?|debts?)\b/)) {
     if (has(/\b(owe[sd]?|debts?)\b/)) {
       const tot = l => { const m = {}; l.forEach(t => { const c = t.currency || 'USD'; m[c] = (m[c] || 0) + balanceOf(t); }); return Object.entries(m).map(([c, v]) => money(v, c)).join(' + ') || money(0, 'USD'); };
       const rc = openDebts('income'), py = openDebts('expense');
       return out('Money owed', P(`Customers owe you: <strong>${tot(rc)}</strong> (${rc.length} open${rc.filter(isOverdue).length ? ', ' + rc.filter(isOverdue).length + ' overdue' : ''})`) + P(`You owe suppliers: <strong>${tot(py)}</strong> (${py.length} open${py.filter(isOverdue).length ? ', ' + py.filter(isOverdue).length + ' overdue' : ''})`), 'Added up from the credit sales and purchases in Money. No AI was used.');
     }
     const [a, z, lab] = period || [...periodRange('month'), 'this month'];
-    let list = db.txns.filter(t => t.date >= a && t.date <= z && (!fb.list.length || bIds.has(t.blockId)));
+    const cropHit = L('crops').filter(c => qnorm(c).split(' ').map(qstem).filter(x => x.length >= 4).some(x => qt.some(k => tokEq(k, x))));
+    let list = db.txns.filter(t => t.date >= a && t.date <= z && (cropHit.length ? cropHit.includes(saleCrop(t)) || (!t.crop && bIds.has(t.blockId)) : (!fb.list.length || bIds.has(t.blockId))));
+    if (has(/\b(each|every|per|by) month\b|\bmonthly\b|\bmonth by month\b/)) {
+      const per = period ? [a, z, lab] : ['0000-01-01', '9999-12-31', 'all time'];
+      const rows = salesByMonth(db.txns.filter(t => t.date >= per[0] && t.date <= per[1] && (cropHit.length ? cropHit.includes(saleCrop(t)) : (!fb.list.length || bIds.has(t.blockId)))), '');
+      return out(`Sales by month${cropHit.length ? ': ' + cropHit.join(', ') : ''}`, rows.map(r => P(`<strong>${ymLabel(r.ym)}</strong>: ${Object.entries(r.units).map(([u, q]) => `${fmt(r2(q))} ${esc(u)}`).join(', ')}${r.kg && !(Object.keys(r.units).length === 1 && r.units.kg) ? ` (${kgFmt(r.kg)} kg)` : ''} · net ${money(r.net)}`)).join('') || P('No sales with a quantity found.'), 'Added up from the sales saved in Money (net after selling costs). No AI was used. Reports → Sales by crop and month shows the same as a table.');
+    }
     const CG = new Set(['other', 'expense', 'income', 'sale', 'crop', 'cost']);
     const cats = [...L('expenseCats'), ...L('incomeCats')].filter(c => qnorm(c).split(' ').map(qstem).some(t => t.length >= 4 && !CG.has(t) && qt.some(k => tokEq(k, t))));
     if (cats.length) list = list.filter(t => cats.includes(t.category));
     const tt = totals(list), sold = {};
     list.filter(t => t.kind === 'income' && num(t.qty)).forEach(t => { sold[t.unit] = (sold[t.unit] || 0) + num(t.qty); });
-    return out(`Money: ${lab}`, P(esc((fb.list.length ? scope : 'Whole farm') + (cats.length ? ' · ' + cats.join(', ') : ''))) + P(`Income <strong>${money(tt.inc)}</strong> · Costs <strong>${money(tt.exp)}</strong> · Net <strong>${money(tt.net)}</strong>`) + (Object.keys(sold).length ? P('Sold: ' + Object.entries(sold).map(([u, v]) => `${fmt(v)} ${esc(u)}`).join(', ')) : '') + P(`${list.length} transaction${list.length === 1 ? '' : 's'}, ${fdy(a)} to ${fdy(z)}`), `Added up from Money, each transaction at the exchange rate stored on it${tt.skipped ? ` (${tt.skipped} skipped: no rate)` : ''}. Stock used is not included. No AI was used.`);
+    return out(`Money: ${lab}`, P(esc((cropHit.length ? cropHit.join(', ') : fb.list.length ? scope : 'Whole farm') + (cats.length ? ' · ' + cats.join(', ') : ''))) + P(`Income <strong>${money(tt.inc)}</strong> · Costs <strong>${money(tt.exp)}</strong> · Net <strong>${money(tt.net)}</strong>`) + (Object.keys(sold).length ? P('Sold: ' + Object.entries(sold).map(([u, v]) => `${fmt(v)} ${esc(u)}`).join(', ')) : '') + P(`${list.length} transaction${list.length === 1 ? '' : 's'}, ${fdy(a)} to ${fdy(z)}`), `Added up from Money, each transaction at the exchange rate stored on it${tt.skipped ? ` (${tt.skipped} skipped: no rate)` : ''}. Stock used is not included. No AI was used.`);
   }
 
   const ACTK = [['spray', /\b(spray(ed|ing|s)?|pesticides?|fungicides?|insecticides?|herbicides?)\b/, 'spray'], ['fertigation', /\b(fertigat\w*|fertilis\w*|fed|feed(ing)?)\b/, 'fertigation'], ['irrigation', /\b(irrigat\w*|water(ed|ing)?)\b/, 'irrigation'], ['scouting', /\bscout\w*\b/, 'scouting'], ['harvest', /\b(harvest\w*|pick(ed|ing)?)\b/, 'harvest']];
@@ -3097,6 +3134,7 @@ document.addEventListener('input', e => {
   const el = e.target; if (!el.dataset || el.dataset.sq === undefined) return;
   scoutAI()[el.dataset.sq] = el.type === 'checkbox' ? el.checked : el.value;
 });
+document.addEventListener('change', e => { const el = e.target; if (el.dataset && el.dataset.ui !== undefined) { ui[el.dataset.ui] = el.value; render(); } });
 document.addEventListener('change', e => {
   const el = e.target;
   if ((el.id === 'sc_cam' || el.id === 'sc_gal') && draft && el.files && el.files.length) {
