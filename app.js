@@ -1,7 +1,7 @@
 'use strict';
 /* Farm Manager — offline single-phone farm records. Data lives in this browser's localStorage. */
 
-const APP_VERSION = '22';
+const APP_VERSION = '23';
 const KEY = 'farmapp.v1';
 const app = document.getElementById('app');
 
@@ -976,28 +976,45 @@ function rateCard(open) {
   return `<div class="card" style="gap:8px"><div class="between"><span class="col"><span class="k">Exchange rate</span><span class="mono" style="font-size:16px;font-weight:600">1 USD = ${fmtRate(lr.rate)} SLSH</span><span class="s ${age > 7 ? 'neg' : ''}">Updated ${age === 0 ? 'today' : fdy(lr.date)}${age > 7 ? ' · getting old' : ''}</span></span>${open ? '' : `<button class="btn sm" data-act="raterow">Update</button>`}</div>${open ? form : ''}</div>`;
 }
 
+/* run a calculation in both currencies (ui.rcur drives the converters) */
+function inBoth(fn) { const o = ui.rcur; try { ui.rcur = 'USD'; const u = fn(); ui.rcur = 'SLSH'; const sh = fn(); return { USD: u, SLSH: sh }; } finally { ui.rcur = o; } }
+/* vals and miss: {USD, SLSH}. miss = items that could not be converted (no exchange rate) */
+function dualV(vals, miss, total, color) {
+  const main = ui.rcur, other = main === 'USD' ? 'SLSH' : 'USD';
+  const show = c => miss[c] && miss[c] >= total ? '—' : money(vals[c], c) + (miss[c] ? '*' : '');
+  return `<span class="v" style="font-size:15px${color ? ';color:' + color : ''}">${show(main)}</span><span class="s" style="font-size:12px;opacity:.85">${show(other)}</span>`;
+}
 function vMoney() {
   const list = txnsIn(ui.mperiod).sort(byDateDesc);
-  const tt = totals(list);
+  const TT = inBoth(() => totals(list)), tt = TT[ui.rcur];
   const recv = openDebts('income'), pay = openDebts('expense');
   const sumNow = l => { let s = 0, miss = 0; l.forEach(t => { const v = toRepNow(t, balanceOf(t)); if (v == null) miss++; else s += v; }); return { s, miss }; };
-  const R = sumNow(recv), P = sumNow(pay);
+  const RR = inBoth(() => sumNow(recv)), PP = inBoth(() => sumNow(pay)), R = RR[ui.rcur], P = PP[ui.rcur];
   const od = l => l.filter(isOverdue).length;
-  const mixed = recv.concat(pay).some(t => (t.currency || 'USD') !== ui.rcur);
+  const raw = (kind, cur) => list.filter(t => t.kind === kind && (t.currency || 'USD') === cur).reduce((a, t) => a + num(t.amount), 0);
+  const asEntered = ['SLSH', 'USD'].map(c => ({ c, inc: raw('income', c), exp: raw('expense', c) })).filter(x => x.inc || x.exp);
+  const netCol = v => v < 0 ? '#F4A79F' : '#9FD3A8';
+  const missOf = (l, c) => l.filter(t => (t.currency || 'USD') !== c && !(tRate(t) > 0)).length;
+  const inc = list.filter(t => t.kind === 'income'), ex = list.filter(t => t.kind !== 'income'), NI = inc.length, NE = ex.length;
+  const MI = { USD: missOf(inc, 'USD'), SLSH: missOf(inc, 'SLSH') }, ME = { USD: missOf(ex, 'USD'), SLSH: missOf(ex, 'SLSH') };
+  const noRate = MI.USD + MI.SLSH + ME.USD + ME.SLSH + RR.USD.miss + RR.SLSH.miss + PP.USD.miss + PP.SLSH.miss > 0;
   return `<div class="between"><h1>Money</h1><a class="btn sm" href="#reports">Reports</a></div>
   ${rateCard(ui.rateOpen)}
-  <div class="between"><span class="lbl">Show totals in</span>${curToggle()}</div>
+  <div class="between"><span class="lbl">Main currency</span>${curToggle()}</div>
   ${periodChips('mperiod')}
   <div class="dark"><div class="g3">
-    <div class="col"><span class="k">Income</span><span class="v" style="font-size:15px">${money(tt.inc)}</span></div>
-    <div class="col"><span class="k">Costs</span><span class="v" style="font-size:15px">${money(tt.exp)}</span></div>
-    <div class="col"><span class="k">Net</span><span class="v" style="font-size:15px;color:${tt.net < 0 ? '#F4A79F' : '#9FD3A8'}">${money(tt.net)}</span></div>
-  </div><span class="s">${PERIODS[ui.mperiod]} · each transaction converted at its own rate${tt.skipped ? ` · ${tt.skipped} skipped (no rate)` : ''}</span></div>
-  <div class="g2">
-    <a class="tile" href="#debts?tab=recv" style="text-decoration:none;color:inherit"><span class="k">Owed to you</span><span class="v" style="font-size:15px">${money(R.s)}</span><span class="s ${od(recv) ? 'neg' : ''}">${recv.length} open${od(recv) ? ' · ' + od(recv) + ' overdue' : ''}</span></a>
-    <a class="tile" href="#debts?tab=pay" style="text-decoration:none;color:inherit"><span class="k">You owe</span><span class="v" style="font-size:15px">${money(P.s)}</span><span class="s ${od(pay) ? 'neg' : ''}">${pay.length} open${od(pay) ? ' · ' + od(pay) + ' overdue' : ''}</span></a>
+    <div class="col"><span class="k">Income</span>${dualV({ USD: TT.USD.inc, SLSH: TT.SLSH.inc }, MI, NI)}</div>
+    <div class="col"><span class="k">Costs</span>${dualV({ USD: TT.USD.exp, SLSH: TT.SLSH.exp }, ME, NE)}</div>
+    <div class="col"><span class="k">Net</span>${dualV({ USD: TT.USD.net, SLSH: TT.SLSH.net }, { USD: MI.USD + ME.USD, SLSH: MI.SLSH + ME.SLSH }, NI + NE, netCol(tt.net))}</div>
   </div>
-  ${mixed ? `<p class="hint" style="margin:-6px 0 0">Open balances in the other currency are converted at today's rate.${R.miss + P.miss ? ' Some could not be converted: set a rate.' : ''}</p>` : ''}
+  ${asEntered.length ? `<div class="col" style="gap:2px;border-top:1px solid rgba(255,255,255,.15);padding-top:8px"><span class="k">As entered (no conversion)</span>${asEntered.map(x => `<span class="s">${x.c === 'SLSH' ? 'In shillings' : 'In dollars'}: income ${money(x.inc, x.c)} · costs ${money(x.exp, x.c)}</span>`).join('')}</div>` : ''}
+  <span class="s">${PERIODS[ui.mperiod]} · each transaction converted at its own rate</span>
+  ${noRate ? `<span class="s" style="color:#F4D19F">* or — : some amounts have no exchange rate, so they cannot be shown in the other currency. Set the rate above (Exchange rate) to fill these in.</span>` : ''}</div>
+  <div class="g2">
+    <a class="tile" href="#debts?tab=recv" style="text-decoration:none;color:inherit"><span class="k">Owed to you</span>${dualV({ USD: RR.USD.s, SLSH: RR.SLSH.s }, { USD: RR.USD.miss, SLSH: RR.SLSH.miss }, recv.length)}<span class="s ${od(recv) ? 'neg' : ''}">${recv.length} open${od(recv) ? ' · ' + od(recv) + ' overdue' : ''}</span></a>
+    <a class="tile" href="#debts?tab=pay" style="text-decoration:none;color:inherit"><span class="k">You owe</span>${dualV({ USD: PP.USD.s, SLSH: PP.SLSH.s }, { USD: PP.USD.miss, SLSH: PP.SLSH.miss }, pay.length)}<span class="s ${od(pay) ? 'neg' : ''}">${pay.length} open${od(pay) ? ' · ' + od(pay) + ' overdue' : ''}</span></a>
+  </div>
+  <p class="hint" style="margin:-6px 0 0">Open balances are converted at today's rate (${curRate() ? fmtRate(curRate()) + ' SLSH/USD' : 'no rate set'}).${R.miss + P.miss ? ' Some could not be converted: set a rate.' : ''}</p>
   <div class="chips"><a class="chip" href="#txn/new?kind=sale">${ic('plus', 14, 2.2)}Sale</a><a class="chip" href="#txn/new?kind=expense">${ic('plus', 14, 2.2)}Expense</a><a class="chip" href="#txn/new?kind=income">${ic('plus', 14, 2.2)}Other income</a></div>
   <div class="between"><h2>Transactions</h2><span class="s">${list.length}</span></div>
   ${list.length ? `<div class="list">${list.slice(0, 100).map(txnRow).join('')}</div>${list.length > 100 ? '<p class="hint">Showing latest 100. Use Reports → Export CSV for all.</p>' : ''}` : `<div class="empty">No transactions in this period.</div>`}`;
