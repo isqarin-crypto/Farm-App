@@ -1,7 +1,7 @@
 'use strict';
 /* Farm Manager — offline single-phone farm records. Data lives in this browser's localStorage. */
 
-const APP_VERSION = '23';
+const APP_VERSION = '25';
 const KEY = 'farmapp.v1';
 const app = document.getElementById('app');
 
@@ -190,7 +190,23 @@ function stockFlags(s) {
   if (s.expiry) { const d = diff(today(), s.expiry); if (d < 0) f.push('expired'); else if (d <= 60) f.push('soon'); }
   return f;
 }
-const qtyStr = s => `${fmt(num(s.qty))} ${s.unit}`;
+/* weight of one unit (crate, bag, box…) in kg: db.settings.unitKg = {unit: kg}. kg and g are fixed; litres are volume and are not converted */
+const FIXED_KG = { kg: 1, g: 0.001, t: 1000, tonne: 1000, ton: 1000 };
+const isVolUnit = u => /^(l|ml|litre|liter|litres|liters)$/i.test(String(u || '').trim());
+const needsKg = u => !!u && !(String(u).toLowerCase() in FIXED_KG) && !isVolUnit(u);
+function unitKgMap() { const st = db.settings; if (!st.unitKg || typeof st.unitKg !== 'object') st.unitKg = {}; return st.unitKg; }
+const kgOf = u => { const k = String(u || '').toLowerCase(); return k in FIXED_KG ? FIXED_KG[k] : num(unitKgMap()[u]) || 0; };
+const txnKg = t => { if (!num(t.qty)) return null; const per = needsKg(t.unit) ? (num(t.kgPer) || kgOf(t.unit)) : kgOf(t.unit); return per ? num(t.qty) * per : null; };
+const kgFmt = n => (Math.round(num(n) * 10) / 10).toLocaleString('en-US', { maximumFractionDigits: 1 });
+const qtyStr = s => `${fmt(num(s.qty))} ${s.unit}${needsKg(s.unit) && kgOf(s.unit) ? ` (${kgFmt(num(s.qty) * kgOf(s.unit))} kg)` : ''}`;
+function yieldStr(f, b) {
+  const parts = Object.entries(f.yields).map(([u, q]) => `${fmt(q)} ${u}`);
+  if (!parts.length) return '';
+  const a = num(b && b.areaHa), onlyKg = Object.keys(f.yields).length === 1 && Object.keys(f.yields)[0] === 'kg';
+  const kg = f.kg ? `${onlyKg ? '' : ' = ' + kgFmt(f.kg) + ' kg'}${f.kgMiss ? ' (+ some units with no weight set)' : ''}${a ? ` (${fmt(Math.round(f.kg / a / 10) / 100)} t/ha)` : ''}` : '';
+  return parts.join(', ') + kg;
+}
+function kgSum(list) { let kg = 0, miss = 0; list.filter(t => t.kind === 'income' && num(t.qty)).forEach(t => { const v = txnKg(t); if (v == null) miss++; else kg += v; }); return { kg, kgMiss: miss }; }
 function deduct(r) {
   const b = blockById(r.blockId);
   r.used = (r.lines || []).filter(l => stockById(l.stockId) && num(l.amount) > 0).map(l => ({ stockId: l.stockId, qty: r2(lineQty(l, b)) }));
@@ -232,7 +248,7 @@ function lastSprays(blockId, excludeId, beforeDate) {
 }
 
 /* ---------- ui state ---------- */
-const ui = { hfilter: 'open', hblock: '', bscope: 'current', bfilter: 'all', rfilter: 'all', cat: 'all', q: '', mperiod: 'month', rpperiod: 'year', dtab: 'recv', dq: '', rcur: (db.settings.repCur === 'SLSH' ? 'SLSH' : 'USD'), rateOpen: false };
+const ui = { speriod: 'all', hfilter: 'open', hblock: '', bscope: 'current', bfilter: 'all', rfilter: 'all', cat: 'all', q: '', mperiod: 'month', rpperiod: 'year', dtab: 'recv', dq: '', rcur: (db.settings.repCur === 'SLSH' ? 'SLSH' : 'USD'), rateOpen: false };
 let tdraft = null, tdraftKey = null;
 let draft = null, draftKey = null, bdraft = null, bdraftKey = null, installEvt = null;
 let toastT;
@@ -646,12 +662,13 @@ function vStockEdit(id) {
     ${inp('expiry', 'Expiry date', '', 'date')}
     ${labelCard(s)}
     <div class="f"><label for="s_label" id="s_label_lbl">From the label</label><textarea id="s_label" placeholder="Copy from the product label, or use Read the label. The AI is told to use only what is written here.">${esc(s.label)}</textarea></div>
-    ${inp('costPerUnit', `Unit cost (USD per ${esc(s.unit)})`, 'inputmode="decimal"')}
-    <div class="f"><label for="s_notes">Notes (supplier, batch, label rate…)</label><textarea id="s_notes">${esc(s.notes)}</textarea></div>
+    <div class="g2"><div class="f"><label for="s_supplier">Supplier</label><select id="s_supplier" data-list="suppliers">${opts('suppliers', s.supplier || '', 'Choose…')}</select></div>${inp('costPerUnit', `Unit cost (USD per ${esc(s.unit)})`, 'inputmode="decimal"')}</div>
+    ${s.supplier ? `<a class="s" href="#supplier?n=${encodeURIComponent(s.supplier)}" style="min-height:36px;display:flex;align-items:center">All purchases and payments with ${esc(s.supplier)}</a>` : ''}
+    <div class="f"><label for="s_notes">Notes (batch, label rate…)</label><textarea id="s_notes">${esc(s.notes)}</textarea></div>
     <button class="btn pri block" data-act="savestock">Save item</button>
     ${s.id ? `<div class="card"><span class="t">Receive stock</span>
       <div class="g2"><div class="f"><label for="s_recv">Amount (${esc(s.unit)})</label><input id="s_recv" inputmode="decimal"></div><div class="f"><label for="s_rcost">Total cost (optional)</label><div class="row" style="flex-wrap:nowrap;gap:6px"><input id="s_rcost" inputmode="decimal"><select id="s_rcur" aria-label="Cost currency" style="width:96px;flex:none">${CURS.map(c => `<option ${(db.settings.buyCur || 'USD') === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div></div></div>
-      <div class="g2"><div class="f"><label for="s_rsup">Supplier</label><input id="s_rsup" list="suplist" autocomplete="off"><datalist id="suplist">${[...new Set(db.txns.filter(t => t.kind === 'expense').map(t => t.party).filter(Boolean))].map(p => `<option value="${esc(p)}">`).join('')}</datalist></div><div class="f"><label for="s_rpay">Payment</label><select id="s_rpay">${L('methods').map(m => `<option>${esc(m)}</option>`).join('')}<option value="credit">On credit</option></select></div></div>
+      <div class="g2"><div class="f"><label for="s_rsup">Supplier</label><select id="s_rsup" data-list="suppliers">${opts('suppliers', s.supplier || '', 'Choose…')}</select></div><div class="f"><label for="s_rpay">Payment</label><select id="s_rpay">${L('methods').map(m => `<option>${esc(m)}</option>`).join('')}<option value="credit">On credit</option></select></div></div>
       <span class="hint">With a cost, an expense is added to Money and the unit cost is updated.</span>
       <button class="btn pri" data-act="recvstock">Add to stock</button></div>
       ${uses.length ? `<p class="sec">Recent use</p><div class="list">${uses.map(r => doneRow(r)).join('')}</div>` : ''}
@@ -717,9 +734,10 @@ const LIST_DEFS = {
   incomeCats: { title: 'Income / sales categories', hint: 'Turn on "Sale with quantity" for categories where you sell produce by quantity × price (it also counts towards block yield).', extra: 'sale' },
   expenseCats: { title: 'Expense categories', hint: 'Used for costs and reports.' },
   crops: { title: 'Crops', hint: 'Shown when you set a block’s crop and on sales.' },
-  saleUnits: { title: 'Sale units', hint: 'Units you sell produce in.' },
+  suppliers: { title: 'Suppliers', hint: 'Shops and companies you buy from. Offered on stock items, when you receive stock, and on expenses. Renaming updates past purchases.' },
+  saleUnits: { title: 'Sale units', hint: 'Units you sell produce in. Give each one its weight in kg so sales add up to kilograms and yield per hectare.' },
   stockCats: { title: 'Stock categories', hint: '"Used in" decides which form lists the product: fertigation, spray, both, or neither. "Expense" is the cost category used when you receive stock with a price.', extra: 'stock' },
-  stockUnits: { title: 'Stock units', hint: 'Units for stock quantities. Amounts in records use the item’s unit.' },
+  stockUnits: { title: 'Stock units', hint: 'Units for stock quantities. Give bags and similar units their weight in kg. Amounts in records use the item’s unit.' },
   methods: { title: 'Payment methods', hint: 'How money is paid or received.' },
   irrigation: { title: 'Irrigation types', hint: 'Shown on the block form.' },
   activities: { title: 'Extra activity types', hint: 'Added to Records next to Spray, Fertigation, Scouting and Irrigation. They record a block, date, description and notes.' },
@@ -732,6 +750,7 @@ function defaultLists() {
     incomeCats: [{ name: 'Crop sales', sale: true }, { name: 'Other income', sale: false }],
     expenseCats: ['Seeds & seedlings', 'Fertiliser', 'Crop protection', 'Labour', 'Fuel & energy', 'Irrigation & water', 'Equipment & repairs', 'Transport', 'Packaging & marketing', 'Land & rent', 'Other expense'],
     crops: ['Tomato', 'Sweet pepper', 'Hot pepper', 'Onion', 'Cabbage', 'Watermelon', 'Lettuce', 'Carrot'],
+    suppliers: [],
     saleUnits: ['kg', 'crate', 'box', 'sack', 'bunch', 'unit'],
     stockCats: [
       { id: 'fertiliser', name: 'Fertiliser', use: 'fertigation', expCat: 'Fertiliser' },
@@ -757,6 +776,8 @@ function normalizeLists(d) {
   const addName = (k, v) => { v = String(v || '').trim(); if (v && !L[k].some(x => (typeof x === 'string' ? x : x.name) === v)) L[k].push(k === 'incomeCats' ? { name: v, sale: false } : v); };
   d.txns.forEach(t => { addName(t.kind === 'income' ? 'incomeCats' : 'expenseCats', t.category); addName('crops', t.crop); if (t.unit && num(t.qty)) addName('saleUnits', t.unit); if (!t.credit) addName('methods', t.method); (t.payments || []).forEach(p => addName('methods', p.method)); });
   d.blocks.forEach(b => { addName('crops', b.crop); addName('irrigation', b.irrigation); });
+  d.stock.forEach(s => addName('suppliers', s.supplier));
+  d.txns.forEach(t => { if (t.kind === 'expense') addName('suppliers', t.party); });
   d.stock.forEach(s => { addName('stockUnits', s.unit); if (s.category && !L.stockCats.some(c => c.id === s.category)) L.stockCats.push({ id: s.category, name: s.category, use: 'none', expCat: 'Other expense' }); });
   d.records.forEach(r => { if (r.type === 'activity') addName('activities', r.activity); });
   (d.issues || []).forEach(i => { addName('issueKinds', i.kind); addName('issueNames', i.name); });
@@ -807,7 +828,8 @@ async function addFromSelect(el) {
     if (ex) value = ex.id; else { const u = guessUse(name); value = 'c' + uid(); db.lists.stockCats.push({ id: value, name, use: u, expCat: u === 'fertigation' && L('expenseCats').includes('Fertiliser') ? 'Fertiliser' : u === 'none' ? (L('expenseCats').includes('Other expense') ? 'Other expense' : L('expenseCats')[0]) : (L('expenseCats').includes('Crop protection') ? 'Crop protection' : L('expenseCats')[0]) }); toast(`Added as ${USE_NAMES[u].toLowerCase()}. If that is wrong, change it in Settings → Lists → Stock categories.`); }
   } else {
     const ex = L(key).find(n => n.toLowerCase() === name.toLowerCase());
-    if (ex) value = ex; else db.lists[key].push(key === 'incomeCats' ? { name, sale: false } : name);
+    if (ex) value = ex; else { db.lists[key].push(key === 'incomeCats' ? { name, sale: false } : name);
+      if ((key === 'saleUnits' || key === 'stockUnits') && needsKg(name)) { const w = await askText(`How many kg is one ${name}? (leave empty if it changes each time)`); if (w && num(w) > 0) unitKgMap()[name] = r2(num(w)); } }
   }
   save();
   const o = document.createElement('option'); o.value = value; o.textContent = key === 'stockCats' ? (stockCat(value) || {}).name : value;
@@ -825,7 +847,8 @@ function vLists() {
 }
 function initLDraft(key) {
   if (!LIST_DEFS[key]) return null;
-  return (db.lists[key] || []).map(x => typeof x === 'string' ? { orig: x, name: x } : { ...x, orig: x.name });
+  const unit = key === 'saleUnits' || key === 'stockUnits';
+  return (db.lists[key] || []).map(x => typeof x === 'string' ? Object.assign({ orig: x, name: x }, unit ? { kg: unitKgMap()[x] || '' } : {}) : { ...x, orig: x.name });
 }
 function usageCount(key, name, id) {
   switch (key) {
@@ -835,6 +858,7 @@ function usageCount(key, name, id) {
     case 'saleUnits': return db.txns.filter(t => t.unit === name && num(t.qty)).length;
     case 'stockCats': return db.stock.filter(s => s.category === id).length;
     case 'stockUnits': return db.stock.filter(s => s.unit === name).length;
+    case 'suppliers': return db.stock.filter(s => s.supplier === name).length + db.txns.filter(t => t.kind === 'expense' && t.party === name).length;
     case 'methods': return db.txns.filter(t => t.method === name || (t.payments || []).some(p => p.method === name)).length;
     case 'irrigation': return db.blocks.filter(b => b.irrigation === name).length;
     case 'activities': return db.records.filter(r => r.type === 'activity' && r.activity === name).length;
@@ -849,6 +873,7 @@ function vListEdit(key) {
     const used = it.orig ? usageCount(key, it.orig, it.id) : 0;
     let extra = '';
     if (def.extra === 'sale') extra = `<label class="row" style="gap:8px;font-size:13px;min-height:44px"><input type="checkbox" class="check" data-li="${i}" data-lk="sale" ${it.sale ? 'checked' : ''}>Sale with quantity</label>`;
+    if ((key === 'saleUnits' || key === 'stockUnits') && needsKg(it.name)) extra = `<div class="row" style="gap:8px;flex-wrap:nowrap;align-items:center"><label for="lk${i}" class="s" style="flex:none">1 ${esc(it.name || 'unit')} =</label><input id="lk${i}" data-li="${i}" data-lk="kg" inputmode="decimal" value="${esc(it.kg)}" placeholder="weight" style="width:110px;flex:none"><span class="s">kg</span></div>`;
     if (def.extra === 'stock') extra = `<div class="g2"><div class="f"><label for="lu${i}">Used in</label><select id="lu${i}" data-li="${i}" data-lk="use">${Object.entries(STOCK_USES).map(([v, l]) => `<option value="${v}" ${it.use === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div class="f"><label for="le${i}">Expense</label><select id="le${i}" data-li="${i}" data-lk="expCat">${L('expenseCats').map(c => `<option ${it.expCat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div></div>`;
     return `<div class="stagerow"><div class="row" style="flex-wrap:nowrap;gap:6px"><label for="ln${i}" class="sr">Name ${i + 1}</label><input id="ln${i}" data-li="${i}" data-lk="name" value="${esc(it.name)}" style="flex:1">
       <button type="button" class="ib" data-act="lup" data-i="${i}" aria-label="Move ${esc(it.name)} up" ${i === 0 ? 'disabled style="opacity:.35"' : ''}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
@@ -869,6 +894,7 @@ function applyRename(key, from, to) {
     case 'crops': db.blocks.forEach(b => { if (b.crop === from) b.crop = to; }); db.txns.forEach(t => { if (t.crop === from) t.crop = to; }); break;
     case 'saleUnits': db.txns.forEach(t => { if (t.unit === from) t.unit = to; }); break;
     case 'stockUnits': db.stock.forEach(s => { if (s.unit === from) s.unit = to; }); break;
+    case 'suppliers': db.stock.forEach(s => { if (s.supplier === from) s.supplier = to; }); db.txns.forEach(t => { if (t.kind === 'expense' && t.party === from) t.party = to; }); break;
     case 'methods': db.txns.forEach(t => { if (t.method === from) t.method = to; (t.payments || []).forEach(p => { if (p.method === from) p.method = to; }); }); break;
     case 'irrigation': db.blocks.forEach(b => { if (b.irrigation === from) b.irrigation = to; }); break;
     case 'activities': db.records.forEach(r => { if (r.type === 'activity' && r.activity === from) r.activity = to; }); break;
@@ -966,7 +992,7 @@ function blockFinance(b, p) {
   const tt = totals(list), inp = inputsValue(b.id, a, z);
   const yields = {};
   list.filter(t => t.kind === 'income' && num(t.qty)).forEach(t => { yields[t.unit] = (yields[t.unit] || 0) + num(t.qty); });
-  return { sales: tt.inc, costs: tt.exp, inputs: inp.v, missing: inp.missing + tt.skipped, margin: tt.inc - tt.exp - inp.v, yields };
+  return Object.assign({ sales: tt.inc, costs: tt.exp, inputs: inp.v, missing: inp.missing + tt.skipped, margin: tt.inc - tt.exp - inp.v, yields }, kgSum(list));
 }
 function rateCard(open) {
   const lr = latestRate();
@@ -998,7 +1024,7 @@ function vMoney() {
   const inc = list.filter(t => t.kind === 'income'), ex = list.filter(t => t.kind !== 'income'), NI = inc.length, NE = ex.length;
   const MI = { USD: missOf(inc, 'USD'), SLSH: missOf(inc, 'SLSH') }, ME = { USD: missOf(ex, 'USD'), SLSH: missOf(ex, 'SLSH') };
   const noRate = MI.USD + MI.SLSH + ME.USD + ME.SLSH + RR.USD.miss + RR.SLSH.miss + PP.USD.miss + PP.SLSH.miss > 0;
-  return `<div class="between"><h1>Money</h1><a class="btn sm" href="#reports">Reports</a></div>
+  return `<div class="between"><h1>Money</h1><div class="row" style="gap:8px"><a class="btn sm" href="#suppliers">Suppliers</a><a class="btn sm" href="#reports">Reports</a></div></div>
   ${rateCard(ui.rateOpen)}
   <div class="between"><span class="lbl">Main currency</span>${curToggle()}</div>
   ${periodChips('mperiod')}
@@ -1025,12 +1051,18 @@ function initTDraft(id, q) {
   const k = q.get('kind');
   const cur = k === 'expense' ? (db.settings.buyCur || 'USD') : (db.settings.saleCur || 'SLSH');
   const r = rateOn(today());
-  return { id: null, kind: k === 'expense' ? 'expense' : 'income', category: k === 'expense' ? defaultExp() : k === 'income' ? firstNonSaleIncome() : firstSaleCat(), date: today(), currency: cur, rate: r ? String(r) : '', rateManual: false, amount: '', party: '', method: 'Cash', blockId: q.get('block') || '', crop: '', qty: '', unit: 'kg', price: '', credit: false, due: '', payments: [], notes: '', stockId: '' };
+  const pre = q.get('party') || '';
+  return { id: null, kind: k === 'expense' ? 'expense' : 'income', category: k === 'expense' ? defaultExp() : k === 'income' ? firstNonSaleIncome() : firstSaleCat(), date: today(), currency: cur, rate: r ? String(r) : '', rateManual: false, amount: '', party: pre, method: 'Cash', blockId: q.get('block') || '', crop: '', qty: '', unit: 'kg', price: '', credit: false, due: '', payments: [], notes: '', stockId: '' };
 }
 function txnEquivText(d) {
   const other = d.currency === 'SLSH' ? 'USD' : 'SLSH', amt = isSaleCat(d.category) ? saleCalc(d).net : num(d.amount);
   const v = conv(amt, d.currency, other, num(d.rate));
   return amt ? (v == null ? 'Enter the rate to see the equivalent.' : `≈ ${money(v, other)} at ${fmtRate(d.rate)} SLSH/USD`) : '';
+}
+function saleKgText(d) {
+  const kg = txnKg(d); if (kg == null) return needsKg(d.unit) ? `Enter the weight of one ${esc(d.unit)} to get kg and price per kg.` : '';
+  const net = saleCalc(d).net, cur = d.currency || 'USD';
+  return `= <strong>${kgFmt(kg)} kg</strong>${net > 0 ? ` · net ${money(net / kg, cur)}/kg` : ''}`;
 }
 function saleNetHtml(d) {
   const c = saleCalc(d), cur = d.currency || 'USD';
@@ -1038,6 +1070,7 @@ function saleNetHtml(d) {
     <div class="between s"><span>Selling price</span><span class="mono">${money(c.g, cur)}</span></div>
     <div class="between s"><span>Less transport, commission, unloading</span><span class="mono">− ${money(c.ded, cur)}</span></div>
     <div class="between"><span class="t">Net received</span><span class="mono ${c.net < 0 ? 'neg' : ''}" style="font-weight:700">${money(c.net, cur)}</span></div>
+    ${txnKg(d) && d.unit !== 'kg' ? `<span class="s">${kgFmt(txnKg(d))} kg · net ${money(c.net / txnKg(d), cur)} per kg</span>` : ''}
     ${num(d.qty) && c.g ? `<span class="s">Net per ${esc(d.unit || 'unit')}: ${money(c.net / num(d.qty), cur)}${c.g ? ` · selling costs ${fmt(c.ded / c.g * 100)}% of the price` : ''}</span>` : ''}</div>`;
 }
 function vTxn() {
@@ -1055,7 +1088,8 @@ function vTxn() {
     <div class="g2"><div class="f"><label for="t_category">Category</label><select id="t_category" data-tf="category" data-list="${d.kind === 'income' ? 'incomeCats' : 'expenseCats'}">${cats}</select></div>${fld('date', 'Date', '', 'date')}</div>
     <div class="f"><span class="lbl">Currency</span><div class="seg" role="group" aria-label="Currency">${CURS.map(c => `<button type="button" class="${cur === c ? 'on' : ''}" data-act="tcur" data-v="${c}" aria-pressed="${cur === c}">${c === 'SLSH' ? 'Shilling (SLSH)' : 'Dollar (USD)'}</button>`).join('')}</div></div>
     ${sale ? `<div class="g2"><div class="f"><label for="t_blockId">Block</label><select id="t_blockId" data-tf="blockId">${blockOpts}</select></div><div class="f"><label for="t_crop">Crop</label><select id="t_crop" data-tf="crop" data-list="crops">${opts('crops', d.crop, (blockById(d.blockId) || {}).crop ? 'Block crop (' + blockById(d.blockId).crop + ')' : 'Not set')}</select></div></div>
-      <div class="g3">${fld('qty', 'Quantity', 'inputmode="decimal"')}<div class="f"><label for="t_unit">Unit</label><select id="t_unit" data-tf="unit" data-list="saleUnits">${opts('saleUnits', d.unit)}</select></div>${fld('price', `Price / unit (${cur})`, 'inputmode="decimal"')}</div>` : ''}
+      <div class="g3">${fld('qty', 'Quantity', 'inputmode="decimal"')}<div class="f"><label for="t_unit">Unit</label><select id="t_unit" data-tf="unit" data-list="saleUnits">${opts('saleUnits', d.unit)}</select></div>${fld('price', `Price / unit (${cur})`, 'inputmode="decimal"')}</div>
+      ${needsKg(d.unit) ? `<div class="g2">${fld('kgPer', `kg per ${esc(d.unit)}`, `inputmode="decimal" placeholder="${kgOf(d.unit) || 'e.g. 18'}"`)}<div class="col" style="justify-content:flex-end;padding-bottom:12px"><span class="s" id="t_kg">${saleKgText(d)}</span></div></div>` : ''}` : ''}
     ${sale ? `${fld('gross', `Selling price, total (${cur}) — auto from qty × price`, 'inputmode="decimal"')}
       <div class="card" style="gap:10px"><span class="t">Deducted from the selling price</span>
         <div class="g2">${fld('transport', `Transport (${cur})`, 'inputmode="decimal" placeholder="0"')}${fld('unloading', `Unloading labour (${cur})`, 'inputmode="decimal" placeholder="0"')}</div>
@@ -1064,7 +1098,8 @@ function vTxn() {
         <div id="t_net">${saleNetHtml(d)}</div></div>` : fld('amount', `Amount (${cur})`, 'inputmode="decimal"')}
     <div class="g2" style="align-items:end">${fld('rate', 'Rate (SLSH per 1 USD)', 'inputmode="decimal"')}<span class="hint mono" id="t_eq" style="padding-bottom:14px">${esc(txnEquivText(d))}</span></div>
     ${!(num(d.rate) > 0) ? `<span class="hint neg" style="margin-top:-8px">No rate on file for this date. Set one on the Money screen or type it here.</span>` : `<span class="hint" style="margin-top:-8px">Filled from your rate history for this date; you can change it to the rate actually used.</span>`}
-    <div class="f"><label for="t_party">${d.kind === 'income' ? 'Customer' : 'Supplier / paid to'}</label><input id="t_party" data-tf="party" value="${esc(d.party)}" list="partylist" autocomplete="off"><datalist id="partylist">${parties.map(p => `<option value="${esc(p)}">`).join('')}</datalist></div>
+    ${d.kind === 'income' ? `<div class="f"><label for="t_party">Customer</label><input id="t_party" data-tf="party" value="${esc(d.party)}" list="partylist" autocomplete="off"><datalist id="partylist">${parties.map(p => `<option value="${esc(p)}">`).join('')}</datalist></div>`
+      : `<div class="f"><label for="t_party">Supplier / paid to</label><select id="t_party" data-tf="party" data-list="suppliers">${opts('suppliers', d.party || '', 'Choose…')}</select>${d.party ? `<a class="s" href="#supplier?n=${encodeURIComponent(d.party)}" style="min-height:36px;display:flex;align-items:center">Statement for ${esc(d.party)}</a>` : ''}</div>`}
     ${!sale ? `<div class="f"><label for="t_blockId">Charge to block</label><select id="t_blockId" data-tf="blockId">${blockOpts}</select><span class="hint">Choose a block for direct costs (seedlings, harvest labour). Leave as whole farm for overheads.</span></div>` : ''}
     <div class="seg" role="group" aria-label="Payment"><button type="button" class="${!d.credit ? 'on' : ''}" data-act="tcredit" data-v="0" aria-pressed="${!d.credit}">Paid now</button><button type="button" class="${d.credit ? 'on' : ''}" data-act="tcredit" data-v="1" aria-pressed="${!!d.credit}">On credit</button></div>
     ${!d.credit ? `<div class="f"><label for="t_method">Paid by</label><select id="t_method" data-tf="method" data-list="methods">${opts('methods', d.method)}</select></div>` : `
@@ -1135,17 +1170,17 @@ function vReports() {
     ${blocks.length ? blocks.map(({ b, f }) => `<div class="col" style="gap:4px;border-top:1px solid var(--line2);padding-top:10px">
       <div class="between"><span class="t">${esc(blockLabel(b))}</span><span class="mono ${f.margin < 0 ? 'neg' : ''}" style="font-weight:700">${money(f.margin)}</span></div>
       <span class="s">Sales ${money(f.sales)} · direct costs ${money(f.costs)} · inputs used ${money(f.inputs)}${num(b.areaHa) ? ` · ${money(f.margin / num(b.areaHa))}/ha` : ''}</span>
-      ${Object.keys(f.yields).length ? `<span class="s">Sold: ${Object.entries(f.yields).map(([u, q]) => `${fmt(q)} ${u}${u === 'kg' && num(b.areaHa) ? ` (${fmt(q / num(b.areaHa) / 1000)} t/ha)` : ''}`).join(', ')}</span>` : ''}</div>`).join('') : '<span class="s">No block-level sales or costs in this period.</span>'}
+      ${Object.keys(f.yields).length ? `<span class="s">Sold: ${esc(yieldStr(f, b))}</span>` : ''}</div>`).join('') : '<span class="s">No block-level sales or costs in this period.</span>'}
     <span class="hint">Margin = sales − costs charged to the block − stock used on the block (unit cost in USD, converted at the rate on the day it was used). Whole-farm overheads are not included.${anyMissing ? ' Some items have no unit cost or rate, so figures are understated.' : ''}</span></div>
   <button class="btn" data-act="csv">Export transactions (CSV)</button>`;
 }
 function exportCSV() {
   const q = v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-  const head = ['date', 'type', 'category', 'amount', 'currency', 'rate_slsh_per_usd', 'amount_usd', 'amount_slsh', 'party', 'block', 'crop', 'qty', 'unit', 'price', 'selling_price', 'transport', 'commission', 'unloading', 'payment', 'credit', 'paid', 'balance', 'due', 'notes'];
+  const head = ['date', 'type', 'category', 'amount', 'currency', 'rate_slsh_per_usd', 'amount_usd', 'amount_slsh', 'party', 'block', 'crop', 'qty', 'unit', 'kg_total', 'price', 'selling_price', 'transport', 'commission', 'unloading', 'payment', 'credit', 'paid', 'balance', 'due', 'notes'];
   const rows = [...db.txns].sort(byDate).map(t => {
     const c = t.currency || 'USD', r = tRate(t);
     const usd = conv(t.amount, c, 'USD', r), sl = conv(t.amount, c, 'SLSH', r);
-    return [t.date, t.kind, t.category, num(t.amount), c, r || '', usd == null ? '' : Math.round(usd * 100) / 100, sl == null ? '' : Math.round(sl), t.party, (blockById(t.blockId) || {}).name || '', t.crop || (blockById(t.blockId) || {}).crop || '', t.qty, t.unit, t.price, isSaleCat(t.category) ? saleGross(t) : '', t.transport || '', t.commission || '', t.unloading || '', t.credit ? '' : t.method, t.credit ? 'yes' : 'no', t.credit ? paidOf(t) : num(t.amount), balanceOf(t), t.due, t.notes].map(q).join(',');
+    return [t.date, t.kind, t.category, num(t.amount), c, r || '', usd == null ? '' : Math.round(usd * 100) / 100, sl == null ? '' : Math.round(sl), t.party, (blockById(t.blockId) || {}).name || '', t.crop || (blockById(t.blockId) || {}).crop || '', t.qty, t.unit, txnKg(t) == null ? '' : r2(txnKg(t)), t.price, isSaleCat(t.category) ? saleGross(t) : '', t.transport || '', t.commission || '', t.unloading || '', t.credit ? '' : t.method, t.credit ? 'yes' : 'no', t.credit ? paidOf(t) : num(t.amount), balanceOf(t), t.due, t.notes].map(q).join(',');
   });
   const blob = new Blob([[head.join(','), ...rows].join('\n')], { type: 'text/csv' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `farm-transactions-${today()}.csv`;
@@ -1171,10 +1206,10 @@ function rangeFinance(blockId, a, z) {
   const tt = totals(list), inp = inputsValue(blockId, a, z);
   const yields = {};
   list.filter(t => t.kind === 'income' && num(t.qty)).forEach(t => { yields[t.unit] = (yields[t.unit] || 0) + num(t.qty); });
-  return { sales: tt.inc, costs: tt.exp, inputs: inp.v, missing: inp.missing + tt.skipped, margin: tt.inc - tt.exp - inp.v, yields, n: list.length };
+  return Object.assign({ sales: tt.inc, costs: tt.exp, inputs: inp.v, missing: inp.missing + tt.skipped, margin: tt.inc - tt.exp - inp.v, yields, n: list.length }, kgSum(list));
 }
 function finSummary(f, b) {
-  const y = Object.entries(f.yields).map(([u, q]) => `${fmt(q)} ${u}${u === 'kg' && num(b.areaHa) ? ` (${fmt(q / num(b.areaHa) / 1000)} t/ha)` : ''}`).join(', ');
+  const y = yieldStr(f, b);
   return `<div class="g3"><div class="col"><span class="k">Sales</span><span class="v" style="font-size:14px">${money(f.sales)}</span></div><div class="col"><span class="k">Costs + inputs</span><span class="v" style="font-size:14px">${money(f.costs + f.inputs)}</span></div><div class="col"><span class="k">Margin</span><span class="v ${f.margin < 0 ? 'neg' : ''}" style="font-size:14px">${money(f.margin)}</span></div></div>
   ${y ? `<span class="s">Sold: ${y}</span>` : ''}${f.missing ? `<span class="hint">Some stock used has no unit cost, so inputs are understated.</span>` : ''}`;
 }
@@ -2331,7 +2366,7 @@ function reportHtml(b, r) {
 
   if (r.money && !r.onlyIssue) {
     const f = rangeFinance(b.id, a, z), tx = db.txns.filter(t => t.blockId === b.id && t.date >= a && t.date <= z).sort((x, y) => x.date.localeCompare(y.date));
-    const y = Object.entries(f.yields).map(([u, q]) => `${fmt(q)} ${u}${u === 'kg' && num(b.areaHa) ? ` (${fmt(q / num(b.areaHa) / 1000)} t/ha)` : ''}`).join(', ');
+    const y = yieldStr(f, b);
     h += `<h2>Money (${ui.rcur})</h2><table><tr><th>Sales</th><th>Costs charged to field</th><th>Stock used</th><th>Margin</th></tr><tr><td>${esc(money(f.sales))}</td><td>${esc(money(f.costs))}</td><td>${esc(money(f.inputs))}</td><td><b>${esc(money(f.margin))}</b></td></tr></table>${y ? `<p>Sold: ${esc(y)}</p>` : ''}${f.missing ? '<p class="sub">Some stock used has no unit cost or some items have no exchange rate, so figures are understated.</p>' : ''}
     ${tx.length ? `<table><tr><th>Date</th><th>Item</th><th>Party</th><th>Amount</th></tr>${tx.map(t => `<tr><td>${fdy(t.date)}</td><td>${esc(txnTitle(t))}</td><td>${esc(t.party || '')}</td><td>${t.kind === 'income' ? '+' : '−'}${esc(money(t.amount, t.currency || 'USD'))}</td></tr>`).join('')}</table>` : ''}
     <p class="sub">Converted at the exchange rate stored on each transaction. Whole-farm overheads are not included.</p>`;
@@ -2409,6 +2444,8 @@ function render(resetScroll) {
       if (ldraftKey !== location.hash) { ldraft = initLDraft(parts[1]); ldraftKey = location.hash; }
       html = vListEdit(parts[1]); tab = 'today'; break;
     case 'settings': html = vSettings(); tab = 'today'; break;
+    case 'suppliers': html = vSuppliers(); tab = 'money'; break;
+    case 'supplier': html = vSupplier(q.get('n') || ''); tab = 'money'; break;
     case 'drive': html = vDrive(); tab = 'today'; if (DRV().clientId) loadGIS().catch(() => { }); break;
     case 'aiset': html = vAISet(); tab = 'today'; break;
     case 'aiprov': html = vAIProv(parts[1]); tab = 'today'; break;
@@ -2479,6 +2516,7 @@ const ACTS = {
       if (key === 'stockCats') return { id: x.id, name, use: x.use || 'none', expCat: x.expCat || 'Other expense' };
       return name;
     });
+    if (key === 'saleUnits' || key === 'stockUnits') { const M = unitKgMap(); ldraft.forEach(x => { const name = String(x.name).trim(); if (x.orig && x.orig !== name && M[x.orig] != null && !db.lists[key === 'saleUnits' ? 'stockUnits' : 'saleUnits'].includes(x.orig)) delete M[x.orig]; if (num(x.kg) > 0 && needsKg(name)) M[name] = r2(num(x.kg)); else if (x.kg === '' && x.orig === name) delete M[name]; }); }
     save(); ldraftKey = null; toast('List saved'); go('#lists');
   },
   rcur: el => { ui.rcur = el.dataset.v; render(); },
@@ -2511,6 +2549,7 @@ const ACTS = {
     const d = JSON.parse(JSON.stringify(tdraft));
     if (!d.date) return toast('Enter a date.');
     d.currency = d.currency === 'SLSH' ? 'SLSH' : 'USD';
+    if (isSaleCat(d.category) && num(d.qty) && needsKg(d.unit)) { d.kgPer = num(d.kgPer) > 0 ? r2(num(d.kgPer)) : ''; if (d.kgPer && !kgOf(d.unit)) { unitKgMap()[d.unit] = d.kgPer; toast(`Saved: one ${d.unit} = ${d.kgPer} kg (change it in Settings → Lists → Sale units)`); } } else delete d.kgPer;
     if (isSaleCat(d.category)) {
       if (!(num(d.gross) > 0)) return toast('Enter the selling price (or quantity and price per unit).');
       SALE_DED.forEach(([k]) => { d[k] = num(d[k]) > 0 ? roundC(num(d[k]), d.currency) : ''; });
@@ -2659,7 +2698,7 @@ const ACTS = {
   },
   savestock: () => {
     const form = document.getElementById('stockform'), id = form.dataset.id;
-    const s = { name: val('s_name'), category: val('s_category'), group: val('s_group'), ai: val('s_ai'), qty: num(val('s_qty')), unit: val('s_unit'), reorderAt: val('s_reorderAt') === '' ? '' : num(val('s_reorderAt')), expiry: val('s_expiry'), phiDays: val('s_phiDays'), reiHours: val('s_reiHours'), label: val('s_label'), costPerUnit: val('s_costPerUnit') === '' ? '' : num(val('s_costPerUnit')), notes: val('s_notes') };
+    const s = { name: val('s_name'), category: val('s_category'), group: val('s_group'), ai: val('s_ai'), qty: num(val('s_qty')), unit: val('s_unit'), reorderAt: val('s_reorderAt') === '' ? '' : num(val('s_reorderAt')), expiry: val('s_expiry'), phiDays: val('s_phiDays'), reiHours: val('s_reiHours'), supplier: val('s_supplier') === '__new__' ? '' : val('s_supplier'), label: val('s_label'), costPerUnit: val('s_costPerUnit') === '' ? '' : num(val('s_costPerUnit')), notes: val('s_notes') };
     if (!s.name) return toast('Enter the product name.');
     const ut = useOf(s.category);
     if (ut === 'fertigation') { s.group = ''; s.phiDays = ''; s.reiHours = ''; s.form = val('s_form'); s.solub = val('s_solub'); } else { s.form = ''; s.solub = ''; }
@@ -3442,6 +3481,68 @@ document.addEventListener('input', e => {
   const st = document.getElementById(attr + '_stats'); if (st) st.textContent = nurStatsText(dr.nursery, area) || 'Germination and transplant rates appear here as you fill in the counts.';
 });
 
+/* ---------- suppliers: one list for stock and purchases; statement per supplier ---------- */
+const supTx = name => db.txns.filter(t => t.kind === 'expense' && t.party === name);
+function supSummary(name, list) {
+  list = list || supTx(name);
+  const B = inBoth(() => { let buy = 0, paid = 0, miss = 0; list.forEach(t => { const r = tRate(t), c = t.currency || 'USD', v = conv(num(t.amount), c, ui.rcur, r); if (v == null) { miss++; return; } buy += v; const pd = t.credit ? paidOf(t) : num(t.amount); paid += conv(pd, c, ui.rcur, r); }); let owe = 0; list.forEach(t => { const v = toRepNow(t, balanceOf(t)); if (v != null) owe += v; }); return { buy, paid, owe, miss }; });
+  return { B, n: list.length, open: list.filter(t => balanceOf(t) > 0).length, overdue: list.filter(isOverdue).length, last: list.map(t => t.date).sort().pop() || '' };
+}
+function vSuppliers() {
+  const names = [...new Set([...L('suppliers'), ...db.txns.filter(t => t.kind === 'expense' && t.party).map(t => t.party)])];
+  const rows = names.map(n => ({ n, s: supSummary(n) })).filter(x => x.s.n || L('suppliers').includes(x.n)).sort((a, b) => (b.s.last || '').localeCompare(a.s.last || '') || a.n.localeCompare(b.n));
+  const cur = ui.rcur;
+  return `${back('#money', 'Money')}<div class="between"><h1>Suppliers</h1><a class="btn sm" href="#list/suppliers">Edit list</a></div>
+  <div class="between"><span class="lbl">Main currency</span>${curToggle()}</div>
+  ${rows.length ? `<div class="list">${rows.map(({ n, s }) => `<a class="item" href="#supplier?n=${encodeURIComponent(n)}"><span class="main"><span class="t">${esc(n)}</span><span class="s">${s.n} purchase${s.n === 1 ? '' : 's'}${s.last ? ' · last ' + fd(s.last) : ''} · total ${money(s.B[cur].buy, cur)}</span>${s.B[cur].owe > 0 ? `<span class="s ${s.overdue ? 'neg' : ''}">You owe ${money(s.B[cur].owe, cur)}${s.overdue ? ' · overdue' : ''}</span>` : ''}</span>${ic('chev', 18, 2)}</a>`).join('')}</div>` : `<div class="empty">No suppliers yet. Add them from the Supplier dropdown on a stock item or an expense.</div>`}`;
+}
+function vSupplier(name) {
+  if (!name) return vMissing();
+  const per = ui.speriod || 'all', [a, z] = periodRange(per);
+  const all = supTx(name), list = all.filter(t => t.date >= a && t.date <= z).sort(byDate);
+  const S = supSummary(name, list), Sall = supSummary(name, all), cur = ui.rcur, oth = cur === 'USD' ? 'SLSH' : 'USD';
+  const both = (k, X = S) => `<span class="v" style="font-size:15px">${money(X.B[cur][k], cur)}</span><span class="s" style="font-size:12px">${money(X.B[oth][k], oth)}</span>`;
+  const items = db.stock.filter(s => s.supplier === name);
+  /* statement lines: each purchase, and each payment made later on a credit purchase */
+  const lines = [];
+  list.forEach(t => {
+    const c = t.currency || 'USD', what = [t.category, t.notes ? t.notes.split('\n')[0].slice(0, 60) : ''].filter(Boolean).join(' · ');
+    lines.push({ date: t.date, kind: 'buy', what, amt: num(t.amount), c, t });
+    if (t.credit) (t.payments || []).forEach(p => lines.push({ date: p.date, kind: 'pay', what: 'Payment' + (p.method ? ' · ' + p.method : '') + ' for ' + fd(t.date) + ' purchase', amt: num(p.amount), c, t }));
+  });
+  lines.sort((x, y) => x.date.localeCompare(y.date) || (x.kind === 'buy' ? -1 : 1));
+  const rowsHtml = lines.map(l => `<tr><td>${fdy(l.date)}</td><td>${l.kind === 'buy' ? (l.t.credit ? 'Purchase on credit' : 'Purchase, paid') : 'Payment'}</td><td>${esc(l.what)}</td><td style="text-align:right;white-space:nowrap">${l.kind === 'buy' ? money(l.amt, l.c) : ''}</td><td style="text-align:right;white-space:nowrap">${l.kind === 'pay' || !l.t.credit ? money(l.amt, l.c) : ''}</td></tr>`).join('');
+  const doc = `<div id="reportDoc" class="report"><h1>Supplier statement — ${esc(name)}</h1>
+    <div class="sub">${esc(db.settings.farmName || '')} · ${PERIODS[per]}${per !== 'all' ? ` (${fdy(a)} – ${fdy(z > today() ? today() : z)})` : ''} · printed ${fdy(today())}</div>
+    <div class="kv"><div><span>Purchases</span><b>${money(S.B[cur].buy, cur)}</b><br><span class="sub">${money(S.B[oth].buy, oth)}</span></div><div><span>Paid</span><b>${money(S.B[cur].paid, cur)}</b><br><span class="sub">${money(S.B[oth].paid, oth)}</span></div><div><span>Still owed (all time)</span><b>${money(Sall.B[cur].owe, cur)}</b><br><span class="sub">${money(Sall.B[oth].owe, oth)}</span></div></div>
+    ${lines.length ? `<table><tr><th>Date</th><th>Type</th><th>Details</th><th style="text-align:right">Bought</th><th style="text-align:right">Paid</th></tr>${rowsHtml}</table>` : '<p class="sub">No purchases from this supplier in this period.</p>'}
+    ${items.length ? `<h2>Stock items from ${esc(name)}</h2><table><tr><th>Item</th><th>In stock</th><th>Unit cost</th></tr>${items.map(s => `<tr><td>${esc(s.name)}</td><td>${esc(qtyStr(s))}</td><td>${num(s.costPerUnit) ? money(num(s.costPerUnit), 'USD') + ' / ' + esc(s.unit) : ''}</td></tr>`).join('')}</table>` : ''}
+    <div class="foot">Amounts are in the currency of each transaction. Totals are converted at the rate stored on each transaction; the amount still owed is converted at today's rate.${S.B.USD.miss + S.B.SLSH.miss ? ' Some amounts have no exchange rate and are left out of the converted totals.' : ''}</div></div>`;
+  return `<div class="noprint">${back('#suppliers', 'Suppliers')}<h1>${esc(name)}</h1>
+    <div class="between"><span class="lbl">Main currency</span>${curToggle()}</div>
+    <div class="chips">${Object.entries(PERIODS).map(([k, l]) => `<button class="chip ${per === k ? 'on' : ''}" data-act="period" data-k="speriod" data-v="${k}" aria-pressed="${per === k}">${l}</button>`).join('')}</div>
+    <div class="tiles"><div class="tile"><span class="k">Purchases</span>${both('buy')}</div><div class="tile"><span class="k">Paid</span>${both('paid')}</div><div class="tile"><span class="k">You owe</span>${both('owe', Sall)}</div></div>
+    ${Sall.open ? `<p class="s" style="margin:0">${Sall.open} purchase${Sall.open > 1 ? 's' : ''} not fully paid${Sall.overdue ? `, <span class="neg">${Sall.overdue} overdue</span>` : ''}. Tap one below to record a payment.</p>` : ''}
+    <div class="g2"><button class="btn pri" data-act="supprint">Print / Save as PDF</button><button class="btn" data-act="supcsv" data-n="${esc(name)}">Export CSV</button></div>
+    <a class="btn" href="#txn/new?kind=expense&party=${encodeURIComponent(name)}">${ic('plus', 16, 2.2)}New purchase from ${esc(name)}</a>
+    ${list.length ? `<p class="sec">Purchases (${list.length})</p><div class="list">${[...list].reverse().map(txnRow).join('')}</div>` : ''}
+    <p class="sec">Statement</p></div>${doc}`;
+}
+Object.assign(ACTS, {
+  supprint: async () => { await waitImgs(); const o = document.title; document.title = 'Supplier statement ' + today(); const b = () => { document.title = o; window.removeEventListener('afterprint', b); }; window.addEventListener('afterprint', b); try { window.print(); } catch (e) { b(); toast('Printing is not available here.'); } },
+  supcsv: el => {
+    const name = el.dataset.n, q = v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+    const rows = [['date', 'type', 'category', 'details', 'amount', 'currency', 'rate_slsh_per_usd', 'amount_usd', 'amount_slsh', 'paid_or_payment', 'balance_now']];
+    supTx(name).sort(byDate).forEach(t => {
+      const c = t.currency || 'USD', r = tRate(t), u = conv(num(t.amount), c, 'USD', r), s = conv(num(t.amount), c, 'SLSH', r);
+      rows.push([t.date, t.credit ? 'purchase on credit' : 'purchase paid', t.category, (t.notes || '').split('\n')[0], num(t.amount), c, r || '', u == null ? '' : r2(u), s == null ? '' : Math.round(s), t.credit ? paidOf(t) : num(t.amount), balanceOf(t)]);
+      if (t.credit) (t.payments || []).forEach(p => rows.push([p.date, 'payment', t.category, `for ${t.date} purchase${p.method ? ' · ' + p.method : ''}`, '', c, '', '', '', num(p.amount), '']));
+    });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(q).join(',')).join('\n')], { type: 'text/csv' })); a.download = `supplier-${name.replace(/[^\w-]+/g, '-')}-${today()}.csv`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); toast('CSV downloaded');
+  }
+});
+
 /* ---------- AI actions ---------- */
 function tinyTestImage() {
   const c = document.createElement('canvas'); c.width = 64; c.height = 64; const x = c.getContext('2d');
@@ -3625,6 +3726,8 @@ document.addEventListener('input', e => {
     if (f === 'category' || f === 'blockId') { render(); return; }
     if (f === 'rate') tdraft.rateManual = true;
     if (f === 'date' && !tdraft.rateManual && el.value) { const r = rateOn(el.value); if (r) { tdraft.rate = String(r); const ri = document.getElementById('t_rate'); if (ri) ri.value = tdraft.rate; } }
+    if (f === 'unit') { if (!tdraft.kgPer && kgOf(tdraft.unit)) tdraft.kgPer = ''; render(); return; }
+    { const kg = document.getElementById('t_kg'); if (kg && ['qty', 'kgPer', 'price', 'gross', 'transport', 'commission', 'commPct', 'unloading'].includes(f)) setTimeout(() => { kg.innerHTML = saleKgText(tdraft); }, 0); }
     const setv = (k, v) => { tdraft[k] = v; const e = document.getElementById('t_' + k); if (e && e !== el) e.value = v; };
     if ((f === 'qty' || f === 'price') && isSaleCat(tdraft.category) && num(tdraft.qty) && num(tdraft.price)) setv('gross', String(roundC(num(tdraft.qty) * num(tdraft.price), tdraft.currency)));
     if (isSaleCat(tdraft.category)) {
