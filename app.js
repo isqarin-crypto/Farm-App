@@ -1,7 +1,7 @@
 'use strict';
 /* Farm Manager — offline single-phone farm records. Data lives in this browser's localStorage. */
 
-const APP_VERSION = '27';
+const APP_VERSION = '29';
 const KEY = 'farmapp.v1';
 const app = document.getElementById('app');
 
@@ -71,6 +71,7 @@ function normalize(d) {
   /* repair: an older version had a selector that could mark a chemical category as fertiliser or "other" */
   const CHEM_RE = /insecti|fungi|herbi|acari|miti|nemati|bacteri|pesticid|chemical|larvici|molluscic/i;
   (d.lists.stockCats || []).forEach(c => { if (CHEM_RE.test(c.name || '') && c.use !== 'spray' && c.use !== 'both') c.use = 'spray'; if (/fertili[sz]er/i.test(c.name || '') && c.use !== 'fertigation' && c.use !== 'both') c.use = 'fertigation'; });
+  if (!d.settings.salesLinked) { d.txns.forEach(t => { if (t.kind === 'income' && num(t.qty) > 0 && !t.blockId && t.crop) { const c = t.crop.trim().toLowerCase(), hits = d.blocks.filter(b => { const h = (b.history || []).find(x => t.date >= (x.from || '0000-01-01') && t.date <= x.ended); return ((h || b).crop || '').trim().toLowerCase() === c && (h || (b.planted && t.date >= b.planted)); }); if (hits.length === 1) { t.blockId = hits[0].id; t.autoLinked = true; } } }); d.settings.salesLinked = true; }
   if (aiReady) ensureAI(d);
   return d;
 }
@@ -230,8 +231,46 @@ function setDone(r, done) {
   if (done && r.status !== 'done') { r.status = 'done'; r.doneOn = today(); if (r.endDate && today() >= r.date && today() < r.endDate) r.endDate = today() > r.date ? today() : ''; deduct(r); const n = spawnNext(r); if (n) setTimeout(() => toast(`Next one planned for ${fdy(n.date)}`), 50); }
   else if (!done && r.status === 'done') { restore(r); r.status = 'planned'; unspawn(r); }
 }
+/* ---------- harvest records (activity "Harvest"/"Picking") with quantity ---------- */
+/* a sale with a crop but no field: the field that grew that crop on the sale date, if only one did */
+function blockForSale(t) {
+  if (t.blockId || !t.crop || !t.date) return '';
+  const c = t.crop.trim().toLowerCase(), hits = db.blocks.filter(b => (snapFor(b, t.date).crop || '').trim().toLowerCase() === c);
+  return hits.length === 1 ? hits[0].id : '';
+}
+function isHarvestRec(r) { return !!r && r.type === 'activity' && /harvest|pick/i.test(r.activity || ''); }
+function harvKg(r) { if (!num(r.qty)) return null; const u = r.hunit || 'kg', per = needsKg(u) ? (num(r.kgPer) || kgOf(u)) : kgOf(u); return per ? num(r.qty) * per : null; }
+function harvQtyText(r) { if (!num(r.qty)) return ''; const k = harvKg(r), u = r.hunit || 'kg'; return `${fmt(r2(num(r.qty)))} ${u}${k != null && u !== 'kg' ? ` (${kgFmt(k)} kg)` : ''}`; }
+function harvestData(b, a, z) {
+  const picks = db.records.filter(r => r.blockId === b.id && r.status === 'done' && isHarvestRec(r) && r.date >= a && r.date <= z).sort(byDateDesc);
+  const sales = db.txns.filter(t => t.blockId === b.id && t.kind === 'income' && num(t.qty) > 0 && t.date >= a && t.date <= z).sort(byDateDesc);
+  const units = l => { const m = {}; l.forEach(x => { const u = x.hunit || x.unit || 'kg'; m[u] = (m[u] || 0) + num(x.qty); }); return m; };
+  const kg = (l, f) => l.reduce((t, x) => { const v = f(x); return v == null ? t : t + v; }, 0), miss = (l, f) => l.filter(x => num(x.qty) && f(x) == null).length;
+  return { picks, sales, pickU: units(picks.filter(r => num(r.qty))), pickKg: kg(picks, harvKg), pickMiss: miss(picks, harvKg), saleU: units(sales), saleKg: kg(sales, txnKg), saleMiss: miss(sales, txnKg), income: sales.reduce((t, x) => t + (toRep(x) || 0), 0) };
+}
+function harvestCard(b, a, z, title) {
+  const H = harvestData(b, a, z); if (!H.picks.length && !H.sales.length) return '';
+  const area = num(b.areaHa), uT = m => Object.entries(m).map(([u, q]) => `${fmt(r2(q))} ${esc(u)}`).join(', ');
+  const rows = [...H.picks.map(r => ({ d: r.date, h: `<a class="item" href="#record/${r.id}"><span class="date">${fd(r.date)}</span><span class="main"><span class="t">Picked ${esc(harvQtyText(r) || '(no quantity)')}</span>${r.title || r.notes ? `<span class="s">${esc(r.title || r.notes.split('\n')[0])}</span>` : ''}</span>${ic('chev', 18, 2)}</a>` })),
+    ...H.sales.map(t => ({ d: t.date, h: `<a class="item" href="#txn/${t.id}"><span class="date">${fd(t.date)}</span><span class="main"><span class="t">Sold ${fmt(r2(num(t.qty)))} ${esc(t.unit || '')}${txnKg(t) != null && t.unit !== 'kg' ? ` (${kgFmt(txnKg(t))} kg)` : ''}</span><span class="s">${esc([t.party, money(num(t.amount), t.currency || 'USD') + ' net'].filter(Boolean).join(' · '))}</span></span>${ic('chev', 18, 2)}</a>` }))].sort((x, y) => y.d.localeCompare(x.d));
+  const show = ui.hall === b.id ? rows : rows.slice(0, 6);
+  if (!H.picks.length) return `<div class="card" style="gap:10px"><span class="t">${title || 'Harvest'}</span>
+    <div class="g2"><div class="col"><span class="k">Harvested &amp; sold</span><span class="v" style="font-size:16px">${H.saleKg ? kgFmt(H.saleKg) + ' kg' : uT(H.saleU) || '—'}</span><span class="s">${uT(H.saleU)}${area && H.saleKg ? ` · ${fmt(Math.round(H.saleKg / area / 10) / 100)} t/ha` : ''}${H.saleMiss ? ' · *some units have no weight' : ''}</span></div>
+      <div class="col"><span class="k">Net income</span><span class="v" style="font-size:16px">${money(H.income)}</span><span class="s">${H.sales.length} sale${H.sales.length === 1 ? '' : 's'}${H.saleKg && H.income ? ` · ${money(H.income / H.saleKg)}/kg` : ''}</span></div></div>
+    <div class="list">${show.map(x => x.h).join('')}</div>
+    ${rows.length > 6 ? `<button class="btn sm" data-act="hall" data-id="${ui.hall === b.id ? '' : b.id}" style="align-self:flex-start">${ui.hall === b.id ? 'Show fewer' : `Show all ${rows.length}`}</button>` : ''}
+    <span class="hint">From the sales in Money for this field. Nothing else to record.</span></div>`;
+  return `<div class="card" style="gap:10px"><div class="between"><span class="t">${title || 'Harvest'}</span><a class="btn sm" href="#record/new?type=activity&act=Harvest&block=${b.id}">${ic('plus', 14, 2.2)}Record harvest</a></div>
+    <div class="g2">
+      <div class="col"><span class="k">Picked</span><span class="v" style="font-size:16px">${H.pickKg ? kgFmt(H.pickKg) + ' kg' : H.picks.length ? uT(H.pickU) || '—' : '—'}</span><span class="s">${H.picks.length} pick${H.picks.length === 1 ? '' : 's'}${Object.keys(H.pickU).length && H.pickKg && !(Object.keys(H.pickU).length === 1 && H.pickU.kg) ? ' · ' + uT(H.pickU) : ''}${area && H.pickKg ? ` · ${fmt(Math.round(H.pickKg / area / 10) / 100)} t/ha` : ''}${H.pickMiss ? ' · *some units have no weight' : ''}</span></div>
+      <div class="col"><span class="k">Sold</span><span class="v" style="font-size:16px">${H.saleKg ? kgFmt(H.saleKg) + ' kg' : uT(H.saleU) || '—'}</span><span class="s">${H.sales.length} sale${H.sales.length === 1 ? '' : 's'}${H.income ? ' · ' + money(H.income) + ' net' : ''}${H.saleKg && H.income ? ` · ${money(H.income / H.saleKg)}/kg` : ''}</span></div></div>
+    ${H.pickKg && H.saleKg ? `<span class="hint">Sold ${fmt(Math.round(H.saleKg / H.pickKg * 100))}% of what was picked${H.pickKg > H.saleKg ? ` · ${kgFmt(H.pickKg - H.saleKg)} kg not sold (stored, given away, rejected or lost)` : ''}.</span>` : ''}
+    <div class="list">${show.map(x => x.h).join('')}</div>
+    ${rows.length > 6 ? `<button class="btn sm" data-act="hall" data-id="${ui.hall === b.id ? '' : b.id}" style="align-self:flex-start">${ui.hall === b.id ? 'Show fewer' : `Show all ${rows.length}`}</button>` : ''}</div>`;
+}
 function recTitle(r) {
   const prods = (r.lines || []).map(l => stockById(l.stockId)?.name).filter(Boolean).join(' + ');
+  if (isHarvestRec(r) && num(r.qty)) return (r.activity || 'Harvest') + ' · ' + harvQtyText(r);
   if (r.type === 'activity') return (r.activity || 'Activity') + (r.title ? ' · ' + r.title : '');
   if (r.type === 'task' || r.type === 'other') return r.title || TYPES[r.type];
   return TYPES[r.type] + (prods ? ' · ' + prods : '');
@@ -258,7 +297,7 @@ function lastSprays(blockId, excludeId, beforeDate) {
 }
 
 /* ---------- ui state ---------- */
-const ui = { excat: '', exsort: 'date', attDate: '', wendDate: '', smcrop: '', speriod: 'all', hfilter: 'open', hblock: '', bscope: 'current', bfilter: 'all', rfilter: 'all', cat: 'all', q: '', mperiod: 'month', rpperiod: 'year', dtab: 'recv', dq: '', rcur: (db.settings.repCur === 'SLSH' ? 'SLSH' : 'USD'), rateOpen: false };
+const ui = { hall: '', excat: '', exsort: 'date', attDate: '', wendDate: '', smcrop: '', speriod: 'all', hfilter: 'open', hblock: '', bscope: 'current', bfilter: 'all', rfilter: 'all', cat: 'all', q: '', mperiod: 'month', rpperiod: 'year', dtab: 'recv', dq: '', rcur: (db.settings.repCur === 'SLSH' ? 'SLSH' : 'USD'), rateOpen: false };
 let tdraft = null, tdraftKey = null;
 let draft = null, draftKey = null, bdraft = null, bdraftKey = null, installEvt = null;
 let toastT;
@@ -402,16 +441,17 @@ function vBlock(id) {
   const pe = phiEnd(b);
   const hasHist = (b.history || []).length > 0;
   const scope = hasHist ? ui.bscope : 'all';
-  const all = db.records.filter(r => r.blockId === b.id && (ui.bfilter === 'all' || r.type === ui.bfilter));
+  const all = db.records.filter(r => r.blockId === b.id && (ui.bfilter === 'all' || (ui.bfilter === 'harvest' ? isHarvestRec(r) : r.type === ui.bfilter)));
   const planned = all.filter(r => r.status === 'planned').sort(byDate);
   const done = all.filter(r => r.status === 'done' && (scope === 'all' || r.date >= curFrom(b))).sort(byDateDesc);
   const cf = b.crop ? rangeFinance(b.id, curFrom(b), '9999-12-31') : null;
-  const chips = ['all', 'spray', 'fertigation', 'scouting', 'irrigation', 'activity', 'task'].map(k => `<button class="chip ${ui.bfilter === k ? 'on' : ''}" data-act="bfilter" data-v="${k}" aria-pressed="${ui.bfilter === k}">${k === 'all' ? 'All' : k === 'activity' ? 'Activities' : TYPES[k]}</button>`).join('');
+  const chips = ['all', 'spray', 'fertigation', 'harvest', 'scouting', 'irrigation', 'activity', 'task'].map(k => `<button class="chip ${ui.bfilter === k ? 'on' : ''}" data-act="bfilter" data-v="${k}" aria-pressed="${ui.bfilter === k}">${k === 'harvest' ? 'Harvest' : k === 'all' ? 'All' : k === 'activity' ? 'Activities' : TYPES[k]}</button>`).join('');
   return `${blockHeader(b)}
   ${nurseryCard(b)}
   ${pe ? alertH('', 'clock', 'PHI active', `No harvest before ${fdl(pe)}`) : ''}
   ${cycleNeedsNew(b) ? `<a class="alert ok" href="#newcycle/${b.id}">${ic('leaf', 20, 2)}<span class="main"><span class="t">${b.status === 'harvested' ? 'Crop harvested' : 'Past the end of the season plan'}</span><span class="s">Finish this crop and start the next one in ${esc(b.name)}.</span></span></a>` : ''}
   ${cf && (cf.n || cf.inputs) ? `<div class="dark"><span class="k">This crop so far</span>${finSummary(cf, b)}</div>` : ''}
+  ${harvestCard(b, scope === 'all' ? '0000-01-01' : curFrom(b), '9999-12-31', scope === 'all' || !b.crop ? 'Harvest' : 'Harvest — ' + esc(b.crop))}
   ${healthCard(b, scope)}
   <div class="seg"><a class="on" href="#block/${b.id}" aria-current="page">History</a><a href="#season/${b.id}">Season plan</a></div>
   ${hasHist ? `<div class="seg" role="group" aria-label="Records shown"><button class="${scope === 'current' ? 'on' : ''}" data-act="bscope" data-v="current" aria-pressed="${scope === 'current'}">${esc(b.crop || 'Since last crop')}</button><button class="${scope === 'all' ? 'on' : ''}" data-act="bscope" data-v="all" aria-pressed="${scope === 'all'}">All crops</button></div>` : ''}
@@ -493,6 +533,7 @@ function vBlockEdit() {
 }
 
 /* ----- record form ----- */
+function harvKgText(d) { const u = d.hunit || L('saleUnits')[0] || 'kg', k = harvKg(Object.assign({}, d, { hunit: u })); return k == null ? (num(d.qty) ? `Enter the weight of one ${esc(u)} to see kg.` : '') : `= <strong>${kgFmt(k)} kg</strong>`; }
 function initDraft(id, q) {
   if (id && id !== 'new') { const r = db.records.find(x => x.id === id); return r ? JSON.parse(JSON.stringify(r)) : null; }
   const type = TYPES[q.get('type')] || q.get('type') === 'activity' ? q.get('type') : 'spray';
@@ -598,6 +639,11 @@ function vRecord() {
     specific += scoutAIBox(d);
   } else if (d.type === 'irrigation') {
     specific = `<div class="g2">${fld('minutes', 'Run time (min)', 'inputmode="decimal"')}${fld('m3', 'Volume (m³)', 'inputmode="decimal"')}</div>`;
+  } else if (d.type === 'activity' && isHarvestRec(d)) {
+    const u = d.hunit || L('saleUnits')[0] || 'kg';
+    specific = `<div class="g2">${fld('qty', 'Quantity picked', 'inputmode="decimal" placeholder="e.g. 120"')}<div class="f"><label for="r_hunit">Unit</label><select id="r_hunit" data-f="hunit" data-list="saleUnits">${opts('saleUnits', u)}</select></div></div>
+      ${needsKg(u) ? `<div class="g2">${fld('kgPer', `kg per ${esc(u)}`, `inputmode="decimal" placeholder="${kgOf(u) || 'e.g. 18'}"`)}<div class="col" style="justify-content:flex-end;padding-bottom:12px"><span class="s" id="r_hkg">${harvKgText(d)}</span></div></div>` : ''}
+      ${fld('title', 'Grade / notes (optional)', 'placeholder="e.g. Grade A, 2nd pick, 10 crates rejected"')}`;
   } else if (d.type === 'activity') {
     specific = fld('title', 'Description (optional)');
   } else {
@@ -1290,6 +1336,7 @@ function vCycle(blockId, cid) {
   <div class="dark">${finSummary(f, b)}</div>
   <p class="sec">Records</p>${recs.length ? `<div class="list">${recs.map(r => r.status === 'done' ? doneRow(r, false) : taskRow(r, false)).join('')}</div>` : '<div class="empty">No records in this period.</div>'}
   ${(() => { const is = (db.issues || []).filter(i => i.blockId === b.id && i.date >= c.a && i.date <= c.z).sort(byDateDesc); return is.length ? `<p class="sec">Plant health</p><div class="list">${is.map(i => issueRow(i, false)).join('')}</div>` : ''; })()}
+  ${harvestCard(b, c.a, c.z, 'Harvest of this crop')}
   <p class="sec">Money</p>${txns.length ? `<div class="list">${txns.map(txnRow).join('')}</div>` : '<div class="empty">No transactions charged to this block in this period.</div>'}
   <p class="hint">Includes everything recorded on ${esc(b.name)} from ${c.from ? fd(c.from) : 'the start'} to ${fdy(c.ended)}.</p>`;
 }
@@ -2354,7 +2401,7 @@ function reportScopeLabel(b, r) {
 function recDetail(r) {
   const parts = [];
   const prods = (r.lines || []).map(l => { const s = stockById(l.stockId); if (!s) return ''; const a = num(l.amount); return esc(s.name) + (a ? ` ${fmt(a)} ${esc(s.unit)}${l.basis === 'ha' ? '/ha' : ''}` : '') + (s.group ? ` <i>(${esc(s.group)})</i>` : ''); }).filter(Boolean).join(', ');
-  if (r.type === 'activity') parts.push('<b>' + esc(r.activity || 'Activity') + '</b>' + (r.title ? ' — ' + esc(r.title) : ''));
+  if (r.type === 'activity') parts.push('<b>' + esc(r.activity || 'Activity') + '</b>' + (isHarvestRec(r) && num(r.qty) ? ' ' + esc(harvQtyText(r)) : '') + (r.title ? ' — ' + esc(r.title) : ''));
   else if (r.type === 'task' || r.type === 'other') parts.push('<b>' + esc(r.title || TYPES[r.type]) + '</b>');
   if (prods) parts.push(prods);
   if (r.target) parts.push('Target: ' + esc(r.target));
@@ -2619,6 +2666,7 @@ const ACTS = {
     }
     if (!d.date) return toast('Enter a date.');
     d.currency = d.currency === 'SLSH' ? 'SLSH' : 'USD';
+    if (d.kind === 'income' && !d.blockId) { const bid = blockForSale(d); if (bid) { d.blockId = bid; setTimeout(() => toast(`Sale linked to ${blockById(bid).name} (it grew ${d.crop} on that date)`), 400); } }
     if (isSaleCat(d.category) && num(d.qty) && needsKg(d.unit)) { d.kgPer = num(d.kgPer) > 0 ? r2(num(d.kgPer)) : ''; if (d.kgPer && !kgOf(d.unit)) { unitKgMap()[d.unit] = d.kgPer; toast(`Saved: one ${d.unit} = ${d.kgPer} kg (change it in Settings → Lists → Sale units)`); } } else delete d.kgPer;
     if (isSaleCat(d.category)) {
       if (!(num(d.gross) > 0)) return toast('Enter the selling price (or quantity and price per unit).');
@@ -2652,6 +2700,7 @@ const ACTS = {
     r.endDate = x.to; save(); toast(`Extended to ${fd(x.to)} · ${recDays(r)} days in total`); render();
   },
   bfilter: el => { ui.bfilter = el.dataset.v; render(); },
+  hall: el => { ui.hall = el.dataset.id; render(); },
   bscope: el => { ui.bscope = el.dataset.v; render(); },
   ncnext: el => { ncdraft.next = el.dataset.v; render(); },
   ncsave: async () => {
@@ -2702,6 +2751,7 @@ const ACTS = {
     if (d.status === 'done' && !d.doneOn) d.doneOn = today();
     if (!(d.type === 'task' || d.type === 'other' || d.type === 'activity') && !d.blockId) return toast('Choose a block.');
     if ((d.type === 'task' || d.type === 'other') && !d.title.trim()) return toast('Describe the task.');
+    if (isHarvestRec(d)) { d.hunit = d.hunit || L('saleUnits')[0] || 'kg'; if (num(d.qty) > 0 && needsKg(d.hunit)) { d.kgPer = num(d.kgPer) > 0 ? r2(num(d.kgPer)) : ''; if (d.kgPer && !kgOf(d.hunit)) unitKgMap()[d.hunit] = d.kgPer; } else delete d.kgPer; }
     const rec = JSON.parse(JSON.stringify(d));
     const old_status = rec.id ? (db.records.find(r => r.id === rec.id) || {}).status : '';
     if (rec.id) { const old0 = db.records.find(r => r.id === rec.id); if (old0 && old0.date !== rec.date) rec.notified = []; }
@@ -4058,6 +4108,7 @@ document.addEventListener('input', e => {
   if (el.id === 'debtq') { ui.dq = el.value; document.getElementById('debtlist').innerHTML = debtsListHtml(); return; }
   if (el.dataset.tf !== undefined && tdraft) {
     const f = el.dataset.tf; tdraft[f] = el.value;
+    if (f === 'crop' && isSaleCat(tdraft.category) && !tdraft.blockId) { const bid = blockForSale(tdraft); if (bid) { tdraft.blockId = bid; render(); toast(`Linked to ${blockById(bid).name}, where ${tdraft.crop} is growing`); return; } }
     if (f === 'category' || f === 'blockId') { render(); return; }
     if (f === 'rate') tdraft.rateManual = true;
     if (f === 'date' && !tdraft.rateManual && el.value) { const r = rateOn(el.value); if (r) { tdraft.rate = String(r); const ri = document.getElementById('t_rate'); if (ri) ri.value = tdraft.rate; } }
@@ -4079,6 +4130,8 @@ document.addEventListener('input', e => {
   if (el.id === 'stockq') { ui.q = el.value; document.getElementById('stocklist').innerHTML = stockListHtml(); return; }
   if (el.dataset.f !== undefined && draft) {
     draft[el.dataset.f] = el.value;
+    if (el.dataset.f === 'hunit') { render(); return; }
+    if ((el.dataset.f === 'qty' || el.dataset.f === 'kgPer') && isHarvestRec(draft)) { const h = document.getElementById('r_hkg'); if (h) h.innerHTML = harvKgText(draft); }
     if (['repeatEvery', 'repeatUnit', 'date'].includes(el.dataset.f)) { const nx = document.getElementById('r_next'); if (nx) nx.textContent = repNextText(draft); }
     { const gl = document.getElementById('r_gcal'); if (gl && draft.date) gl.href = gcalLink(draft); }
     if (el.dataset.f === 'blockId') { const li = draft.issueId && issueById(draft.issueId); if (li && li.blockId !== el.value) draft.issueId = ''; render(); return; }
