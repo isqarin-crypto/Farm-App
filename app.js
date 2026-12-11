@@ -1,7 +1,7 @@
 'use strict';
 /* Farm Manager — offline single-phone farm records. Data lives in this browser's localStorage. */
 
-const APP_VERSION = '26';
+const APP_VERSION = '27';
 const KEY = 'farmapp.v1';
 const app = document.getElementById('app');
 
@@ -27,6 +27,7 @@ const I = {
   list: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01"/>',
   box: '<path d="M3 7l9-4 9 4v10l-9 4-9-4z"/><path d="M3 7l9 4 9-4"/><path d="M12 11v10"/>',
   bolt: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
+  users: '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.6"/><path d="M16 14.2c2.9.2 5 2.6 5 5.8"/>',
   drop: '<path d="M12 3c3 4.5 6 8 6 11a6 6 0 0 1-12 0c0-3 3-6.5 6-11z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   back: '<path d="M15 6l-6 6 6 6"/>',
@@ -45,7 +46,7 @@ const ic = (n, s = 22, sw = 1.8) => `<svg width="${s}" height="${s}" viewBox="0 
 const TYPES = { spray: 'Spray', fertigation: 'Fertigation', scouting: 'Scouting', irrigation: 'Irrigation', task: 'Task', other: 'Other' };
 
 /* ---------- storage ---------- */
-function blank() { return { v: 1, settings: { farmName: 'My farm', lastBackup: null, sample: false }, blocks: [], stock: [], records: [], power: [], txns: [], rates: [], issues: [], lists: defaultLists() }; }
+function blank() { return { v: 1, settings: { farmName: 'My farm', lastBackup: null, sample: false }, blocks: [], stock: [], records: [], power: [], txns: [], rates: [], issues: [], workers: [], att: {}, wlog: [], lists: defaultLists() }; }
 let storageOK = true;
 function load() {
   try { const s = localStorage.getItem(KEY); if (s) return Object.assign(blank(), JSON.parse(s)); }
@@ -63,6 +64,7 @@ function normalize(d) {
   d.txns.forEach(t => { if (!t.currency) t.currency = (d.settings.currency || '').toUpperCase() === 'SLSH' ? 'SLSH' : 'USD'; if (t.rate === undefined) t.rate = ''; if (!Array.isArray(t.payments)) t.payments = []; });
   d.blocks.forEach(b => { if (!Array.isArray(b.history)) b.history = []; });
   d.blocks.forEach(b => { if (b.nursery && !Array.isArray(b.nursery.batches)) b.nursery = nurNorm(b.nursery); (b.history || []).forEach(c => { if (c.nursery && !Array.isArray(c.nursery.batches)) c.nursery = nurNorm(c.nursery); }); });
+  if (!Array.isArray(d.workers)) d.workers = []; if (!d.att || typeof d.att !== 'object' || Array.isArray(d.att)) d.att = {}; if (!Array.isArray(d.wlog)) d.wlog = [];
   if (!Array.isArray(d.issues)) d.issues = [];
   d.issues.forEach(i => { if (!Array.isArray(i.photos)) i.photos = []; if (!Array.isArray(i.updates)) i.updates = []; i.updates.forEach(u => { if (!Array.isArray(u.photos)) u.photos = []; }); if (!i.status) i.status = 'active'; });
   normalizeLists(d);
@@ -128,6 +130,14 @@ function sampleData() {
   ];
   s.records.forEach(r => { if (r.status === 'done') r.used = []; });
   const isA = uid() + 'ia', isC = uid() + 'ic';
+  const w1 = uid() + 'w1', w2 = uid() + 'w2', w3 = uid() + 'w3';
+  s.workers = [
+    { id: w1, created: 1, name: 'Sample — Ahmed (supervisor)', phone: '063 0000000', role: 'Supervisor', ref: 'Sample reference', home: '', notes: 'Sample worker. Delete or edit.', periods: [{ start: d(-120), end: '', payType: 'monthly', rate: 1500000, currency: 'SLSH' }] },
+    { id: w2, created: 1, name: 'Sample — Hodan', phone: '', role: 'Harvester', ref: '', home: '', notes: '', periods: [{ start: d(-20), end: '', payType: 'daily', rate: 60000, currency: 'SLSH' }] },
+    { id: w3, created: 1, name: 'Sample — Yusuf', phone: '', role: 'Farm worker', ref: '', home: '', notes: '', periods: [{ start: d(-90), end: d(-40), payType: 'daily', rate: 55000, currency: 'SLSH', why: 'Left without notice' }] }];
+  s.att = {}; for (let i = -10; i <= -1; i++) if (i !== -4) s.att[d(i)] = { [w2]: i === -7 ? 0.5 : 1 };
+  s.wlog = [];
+  s.txns.push({ id: uid() + 'lp', created: 1, kind: 'expense', category: 'Labour', date: d(-30), amount: 1500000, currency: 'SLSH', rate: 11000, party: 'Sample — Ahmed (supervisor)', method: 'Cash', blockId: '', crop: '', qty: '', unit: '', price: '', credit: false, due: '', payments: [], notes: 'Salary', workerId: w1, payKind: 'wage' });
   s.issues = [
     { id: isA, created: Date.now(), blockId: A, date: d(-7), kind: 'Insect pest', name: 'Tuta absoluta', severity: 'moderate', spread: 15, where: 'Rows 1–6, lower leaves', symptoms: 'Sample entry: leaf mines on lower leaves, a few frass spots. Add your own photos with the Camera or Gallery buttons.', cause: '', conditions: 'Warm, dry week', status: 'monitoring', resolvedOn: '', outcome: '', photos: [], snap: { crop: 'Tomato', variety: '', day: 47, stage: 'Flowering & fruit set' },
       updates: [{ id: uid() + 'u1', created: Date.now(), date: d(-4), severity: 'moderate', spread: 12, status: 'monitoring', note: 'Sample entry: sprayed after scouting. Fewer new mines on the top leaves.', photos: [] }] },
@@ -248,7 +258,7 @@ function lastSprays(blockId, excludeId, beforeDate) {
 }
 
 /* ---------- ui state ---------- */
-const ui = { smcrop: '', speriod: 'all', hfilter: 'open', hblock: '', bscope: 'current', bfilter: 'all', rfilter: 'all', cat: 'all', q: '', mperiod: 'month', rpperiod: 'year', dtab: 'recv', dq: '', rcur: (db.settings.repCur === 'SLSH' ? 'SLSH' : 'USD'), rateOpen: false };
+const ui = { excat: '', exsort: 'date', attDate: '', wendDate: '', smcrop: '', speriod: 'all', hfilter: 'open', hblock: '', bscope: 'current', bfilter: 'all', rfilter: 'all', cat: 'all', q: '', mperiod: 'month', rpperiod: 'year', dtab: 'recv', dq: '', rcur: (db.settings.repCur === 'SLSH' ? 'SLSH' : 'USD'), rateOpen: false };
 let tdraft = null, tdraftKey = null;
 let draft = null, draftKey = null, bdraft = null, bdraftKey = null, installEvt = null;
 let toastT;
@@ -671,6 +681,7 @@ function vStockEdit(id) {
       <div class="g2"><div class="f"><label for="s_rsup">Supplier</label><select id="s_rsup" data-list="suppliers">${opts('suppliers', s.supplier || '', 'Choose…')}</select></div><div class="f"><label for="s_rpay">Payment</label><select id="s_rpay">${L('methods').map(m => `<option>${esc(m)}</option>`).join('')}<option value="credit">On credit</option></select></div></div>
       <span class="hint">With a cost, an expense is added to Money and the unit cost is updated.</span>
       <button class="btn pri" data-act="recvstock">Add to stock</button></div>
+      ${(() => { const pu = db.txns.filter(t => t.stockId === s.id).sort(byDateDesc); return pu.length ? `<p class="sec">Purchases of this item</p><div class="list">${pu.map(txnRow).join('')}</div><span class="hint">Tap a purchase to change its price, quantity, supplier or date.</span>` : ''; })()}
       ${uses.length ? `<p class="sec">Recent use</p><div class="list">${uses.map(r => doneRow(r)).join('')}</div>` : ''}
       <button class="btn danger block" data-act="delstock">Delete item</button>` : ''}
   </div>`;
@@ -734,6 +745,7 @@ const LIST_DEFS = {
   incomeCats: { title: 'Income / sales categories', hint: 'Turn on "Sale with quantity" for categories where you sell produce by quantity × price (it also counts towards block yield).', extra: 'sale' },
   expenseCats: { title: 'Expense categories', hint: 'Used for costs and reports.' },
   crops: { title: 'Crops', hint: 'Shown when you set a block’s crop and on sales.' },
+  roles: { title: 'Jobs (labour)', hint: 'Jobs offered when you add a worker.' },
   suppliers: { title: 'Suppliers', hint: 'Shops and companies you buy from. Offered on stock items, when you receive stock, and on expenses. Renaming updates past purchases.' },
   saleUnits: { title: 'Sale units', hint: 'Units you sell produce in. Give each one its weight in kg so sales add up to kilograms and yield per hectare.' },
   stockCats: { title: 'Stock categories', hint: '"Used in" decides which form lists the product: fertigation, spray, both, or neither. "Expense" is the cost category used when you receive stock with a price.', extra: 'stock' },
@@ -751,6 +763,7 @@ function defaultLists() {
     expenseCats: ['Seeds & seedlings', 'Fertiliser', 'Crop protection', 'Labour', 'Fuel & energy', 'Irrigation & water', 'Equipment & repairs', 'Transport', 'Packaging & marketing', 'Land & rent', 'Other expense'],
     crops: ['Tomato', 'Sweet pepper', 'Hot pepper', 'Onion', 'Cabbage', 'Watermelon', 'Lettuce', 'Carrot'],
     suppliers: [],
+    roles: ['Farm worker', 'Supervisor', 'Irrigator', 'Sprayer', 'Harvester', 'Guard', 'Driver'],
     saleUnits: ['kg', 'crate', 'box', 'sack', 'bunch', 'unit'],
     stockCats: [
       { id: 'fertiliser', name: 'Fertiliser', use: 'fertigation', expCat: 'Fertiliser' },
@@ -1073,6 +1086,7 @@ function saleNetHtml(d) {
     ${txnKg(d) && d.unit !== 'kg' ? `<span class="s">${kgFmt(txnKg(d))} kg · net ${money(c.net / txnKg(d), cur)} per kg</span>` : ''}
     ${num(d.qty) && c.g ? `<span class="s">Net per ${esc(d.unit || 'unit')}: ${money(c.net / num(d.qty), cur)}${c.g ? ` · selling costs ${fmt(c.ded / c.g * 100)}% of the price` : ''}</span>` : ''}</div>`;
 }
+function stockQtyOf(t) { if (t.stockQty != null && t.stockQty !== '') return num(t.stockQty); const m = String(t.notes || '').match(/^\s*([\d.]+)/); return m ? num(m[1]) : ''; }
 function vTxn() {
   const d = tdraft; if (!d) return vMissing();
   const sale = isSaleCat(d.category), cur = d.currency || 'USD';
@@ -1109,6 +1123,8 @@ function vTxn() {
         <div class="g3"><div class="f"><label for="pay_date">Date</label><input id="pay_date" type="date" value="${today()}"></div><div class="f"><label for="pay_amt">Amount</label><input id="pay_amt" inputmode="decimal" placeholder="${bal ? fmt(bal) : ''}"></div><div class="f"><label for="pay_method">By</label><select id="pay_method" data-list="methods">${opts('methods', L('methods')[0])}</select></div></div>
         <span class="hint">Record payments in ${cur}, the currency of this transaction.</span>
         <button type="button" class="btn sm" data-act="addpay">${ic('plus', 16, 2.2)}Add payment</button></div>`}
+    ${d.stockId && stockById(d.stockId) ? `<div class="card" style="gap:8px"><span class="t">Stock received: <a href="#stockedit/${d.stockId}">${esc(stockById(d.stockId).name)}</a></span><div class="f"><label for="t_stockQty">Quantity received (${esc(stockById(d.stockId).unit)})</label><input id="t_stockQty" data-tf="stockQty" inputmode="decimal" value="${esc(d.stockQty == null || d.stockQty === '' ? stockQtyOf(d) : d.stockQty)}"></div><span class="hint">Changing the quantity corrects the stock balance; changing the amount updates the item's unit cost.</span></div>` : ''}
+    ${d.workerId && workerById(d.workerId) ? `<div class="card" style="gap:4px"><span class="t">Labour payment: <a href="#worker/${d.workerId}">${esc(workerById(d.workerId).name)}</a></span><div class="seg" role="group" aria-label="Payment type">${Object.entries(PAYKINDS).map(([k, l]) => `<button type="button" class="${d.payKind === k ? 'on' : ''}" data-act="tpkind" data-v="${k}" aria-pressed="${d.payKind === k}">${l.split(' ')[0]}</button>`).join('')}</div></div>` : ''}
     <div class="f"><label for="t_notes">Notes</label><textarea id="t_notes" data-tf="notes">${esc(d.notes)}</textarea></div>
     <button class="btn pri block" data-act="savetxn">Save</button>
     ${d.id ? `<button class="btn danger block" data-act="deltxn">Delete transaction</button>` : ''}
@@ -1193,6 +1209,7 @@ function vReports() {
     <div role="img" aria-label="Monthly income and costs for the last six months in ${ui.rcur}" style="height:110px;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;align-items:end">${months.map(m => `<div style="display:flex;gap:2px;align-items:end;height:100%"><i style="flex:1;height:${m.inc / mmax * 100}%;min-height:2px;background:var(--acc);border-radius:3px 3px 0 0;display:block" title="Income ${money(m.inc)}"></i><i style="flex:1;height:${m.exp / mmax * 100}%;min-height:2px;background:var(--sun);border-radius:3px 3px 0 0;display:block" title="Costs ${money(m.exp)}"></i></div>`).join('')}</div>
     <div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px" class="mono s">${months.map(m => `<span style="text-align:center;font-size:11px">${m.label}</span>`).join('')}</div></div>
   <div class="card"><span class="t">Costs by category</span>${bars(byCat('expense'), 'var(--sun)')}</div>
+  <a class="btn block" href="#expenses">Every expense, item by item</a>
   ${salesMonthCard(list)}
   <div class="card"><span class="t">Income by category</span>${bars(byCat('income'), 'var(--acc)')}</div>
   ${(() => { const sl = list.filter(t => t.kind === 'income' && isSaleCat(t.category)); const conv_ = (t, v) => { const r = num(t.amount) ? toRep(t) : null; return r == null ? 0 : r * v / num(t.amount); }; const G = sl.reduce((a, t) => a + conv_(t, saleGross(t)), 0); if (!G) return ''; const D = SALE_DED.map(([k, l]) => [l, sl.reduce((a, t) => a + conv_(t, num(t[k])), 0)]), Dt = D.reduce((a, x) => a + x[1], 0);
@@ -2481,6 +2498,14 @@ function render(resetScroll) {
       if (ldraftKey !== location.hash) { ldraft = initLDraft(parts[1]); ldraftKey = location.hash; }
       html = vListEdit(parts[1]); tab = 'today'; break;
     case 'settings': html = vSettings(); tab = 'today'; break;
+    case 'labour': html = vLabour(); tab = 'labour'; break;
+    case 'worker': html = vWorker(parts[1]); tab = 'labour'; break;
+    case 'workeredit': if (wdraftKey !== location.hash) { wdraft = initWDraft(parts[1], q); wdraftKey = location.hash; } html = vWorkerEdit(); tab = 'labour'; break;
+    case 'wpay': html = vWPay(parts[1], q); tab = 'labour'; break;
+    case 'wlog': html = vWLog(parts[1]); tab = 'labour'; break;
+    case 'wend': html = vWEnd(parts[1]); tab = 'labour'; break;
+    case 'payroll': html = vPayroll(); tab = 'labour'; break;
+    case 'expenses': if (q.get('cat') != null && resetScroll) ui.excat = q.get('cat'); html = vExpenses(new URLSearchParams(ui.excat ? 'cat=' + encodeURIComponent(ui.excat) : '')); tab = 'money'; break;
     case 'suppliers': html = vSuppliers(); tab = 'money'; break;
     case 'supplier': html = vSupplier(q.get('n') || ''); tab = 'money'; break;
     case 'drive': html = vDrive(); tab = 'today'; if (DRV().clientId) loadGIS().catch(() => { }); break;
@@ -2500,7 +2525,7 @@ function render(resetScroll) {
       html = vReport(parts[1]); tab = 'fields'; break;
     default: html = vToday(); tab = 'today';
   }
-  const t = [['today', 'Today', 'sun'], ['fields', 'Fields', 'leaf'], ['records', 'Records', 'list'], ['stock', 'Stock', 'box'], ['money', 'Money', 'coin'], ['power', 'Power', 'bolt']];
+  const t = [['today', 'Today', 'sun'], ['fields', 'Fields', 'leaf'], ['records', 'Records', 'list'], ['stock', 'Stock', 'box'], ['money', 'Money', 'coin'], ['labour', 'Labour', 'users'], ['power', 'Power', 'bolt']];
   app.innerHTML = `<main>${html}</main><nav class="tabs" aria-label="Main">${t.map(([k, l, i]) => `<a href="#${k}" class="${tab === k ? 'on' : ''}" ${tab === k ? 'aria-current="page"' : ''}>${ic(i)}${l}</a>`).join('')}</nav>`;
   if (resetScroll) window.scrollTo(0, 0);
   hydratePhotos();
@@ -2584,6 +2609,14 @@ const ACTS = {
   delpay: el => { tdraft.payments.splice(+el.dataset.i, 1); render(); },
   savetxn: () => {
     const d = JSON.parse(JSON.stringify(tdraft));
+    if (d.stockId && stockById(d.stockId)) {
+      const s = stockById(d.stockId), old = d.id ? db.txns.find(t => t.id === d.id) : null, oq = old ? num(stockQtyOf(old)) : 0, nq = num(d.stockQty === undefined ? stockQtyOf(d) : d.stockQty);
+      if (!(nq > 0)) return toast('Enter the quantity received.');
+      if (old && oq !== nq) { s.qty = r2(num(s.qty) + nq - oq); if (num(s.qty) < 0) s.qty = 0; d.notes = String(d.notes || '').replace(/^\s*[\d.]+/, fmt(nq)); }
+      d.stockQty = nq;
+      const r = num(d.rate) || rateOn(d.date), usd = conv(num(d.amount), d.currency || 'USD', 'USD', r);
+      if (usd != null && nq) { const latest = !db.txns.some(t => t.stockId === s.id && t.id !== d.id && t.date > d.date); if (latest) s.costPerUnit = r2(usd / nq); }
+    }
     if (!d.date) return toast('Enter a date.');
     d.currency = d.currency === 'SLSH' ? 'SLSH' : 'USD';
     if (isSaleCat(d.category) && num(d.qty) && needsKg(d.unit)) { d.kgPer = num(d.kgPer) > 0 ? r2(num(d.kgPer)) : ''; if (d.kgPer && !kgOf(d.unit)) { unitKgMap()[d.unit] = d.kgPer; toast(`Saved: one ${d.unit} = ${d.kgPer} kg (change it in Settings → Lists → Sale units)`); } } else delete d.kgPer;
@@ -2604,8 +2637,11 @@ const ACTS = {
     if (d.id) { const i = db.txns.findIndex(t => t.id === d.id); db.txns[i] = d; } else { d.id = uid(); d.created = Date.now(); db.txns.push(d); }
     save(); tdraftKey = null; toast('Saved'); go('#money');
   },
+  tpkind: el => { tdraft.payKind = el.dataset.v; render(); },
   deltxn: async () => {
+    const st = tdraft.stockId && stockById(tdraft.stockId), q0 = st ? num(stockQtyOf(db.txns.find(t => t.id === tdraft.id) || tdraft)) : 0;
     if (!await ask('Delete this transaction? This cannot be undone.', 'Delete')) return;
+    if (st && q0 && await ask(`Also take ${fmt(q0)} ${st.unit} of ${st.name} off the stock balance (if this purchase was never received)?`, 'Yes, take it off')) st.qty = r2(Math.max(0, num(st.qty) - q0));
     db.txns = db.txns.filter(t => t.id !== tdraft.id); save(); tdraftKey = null; toast('Transaction deleted'); go('#money');
   },
   goback: () => { draftKey = null; if (history.length > 1) history.back(); else go('#records'); },
@@ -2751,7 +2787,7 @@ const ACTS = {
     if (cost > 0 && rc === 'SLSH' && !(rr > 0)) { s.qty = r2(num(s.qty) - a); return toast('Set the exchange rate on the Money screen first.'); }
     if (cost > 0) {
       const pay = val('s_rpay');
-      db.txns.push({ id: uid(), created: Date.now(), currency: rc, rate: rr || '', kind: 'expense', category: (stockCat(s.category) || {}).expCat || 'Other expense', date: today(), amount: rc === 'SLSH' ? Math.round(cost) : Math.round(cost * 100) / 100, party: val('s_rsup'), method: pay === 'credit' ? 'Cash' : pay, blockId: '', crop: '', qty: '', unit: 'kg', price: '', credit: pay === 'credit', due: '', payments: [], notes: `${fmt(a)} ${s.unit} ${s.name}`, stockId: s.id });
+      db.txns.push({ id: uid(), created: Date.now(), currency: rc, rate: rr || '', kind: 'expense', category: (stockCat(s.category) || {}).expCat || 'Other expense', date: today(), amount: rc === 'SLSH' ? Math.round(cost) : Math.round(cost * 100) / 100, party: val('s_rsup'), method: pay === 'credit' ? 'Cash' : pay, blockId: '', crop: '', qty: '', unit: 'kg', price: '', credit: pay === 'credit', due: '', payments: [], notes: `${fmt(a)} ${s.unit} ${s.name}`, stockId: s.id, stockQty: a });
       s.costPerUnit = r2(conv(cost, rc, 'USD', rr) / a);
     }
     save(); toast(`Added ${fmt(a)} ${s.unit}` + (cost > 0 ? ' · expense recorded' : '')); render();
@@ -3580,6 +3616,267 @@ Object.assign(ACTS, {
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); toast('CSV downloaded');
   }
 });
+
+/* ---------- Labour: workers, attendance, wages, advances, settlement (built for high turnover) ---------- */
+const PAYTYPES = { monthly: 'Monthly salary', daily: 'Daily wage', piece: 'Piece rate / by task' };
+const PAYKINDS = { wage: 'Wages / salary', advance: 'Advance', bonus: 'Bonus', final: 'Final settlement' };
+const LEAVE_WHY = ['Resigned', 'Left without notice', 'Season ended', 'Dismissed', 'Other'];
+const W = () => (db.workers = db.workers || []);
+const workerById = id => W().find(w => w.id === id);
+const curPer = w => (w.periods || [])[w.periods.length - 1] || {};
+/* a worker whose last day is today counts as former as soon as the end is saved; a future end date is still working */
+const isActiveW = w => { const p = curPer(w); return !!p.start && (!p.end || p.end > today()); };
+const wCur = w => curPer(w).currency || 'SLSH';
+const attOf = (date) => ((db.att = db.att || {})[date] = (db.att[date] || {}));
+const termsText = p => p && p.payType ? `${PAYTYPES[p.payType]}${num(p.rate) ? ': ' + money(num(p.rate), p.currency || 'SLSH') + (p.payType === 'monthly' ? '/month' : p.payType === 'daily' ? '/day' : '') : ''}` : '';
+const daysInMonth = (y, m) => new Date(y, m + 1, 0).getDate();
+/* earned for one period, between a and z inclusive */
+function earnedPeriod(w, p, a, z) {
+  const s = p.start > a ? p.start : a, e0 = p.end || '9999-12-31', e = e0 < z ? e0 : z;
+  if (!p.start || s > e) return { v: 0, days: 0 };
+  const rate = num(p.rate);
+  if (p.payType === 'monthly') {
+    let v = 0, days = 0, d = new Date(s + 'T00:00:00'); const end = new Date(e + 'T00:00:00');
+    while (d <= end) { const y = d.getFullYear(), m = d.getMonth(), dim = daysInMonth(y, m), last = new Date(y, m, dim), stop = last < end ? last : end, n = Math.round((stop - d) / 864e5) + 1; v += rate * n / dim; days += n; d = new Date(y, m + 1, 1); }
+    return { v, days };
+  }
+  if (p.payType === 'daily') { let days = 0; Object.entries(db.att || {}).forEach(([dt, m]) => { if (dt >= s && dt <= e && m[w.id]) days += num(m[w.id]); }); return { v: rate * days, days }; }
+  return { v: 0, days: 0 };
+}
+const toW = (amt, cur, w, rate) => { const c = wCur(w); if (cur === c) return amt; const v = conv(amt, cur, c, rate || curRate()); return v == null ? 0 : v; };
+function wTotals(w, a = '0000-01-01', z = today()) {
+  let earned = 0, days = 0;
+  (w.periods || []).forEach(p => { const r = earnedPeriod(w, p, a, z); earned += toW(r.v, p.currency || 'SLSH', w); days += r.days; });
+  const logs = (db.wlog || []).filter(l => l.wid === w.id && l.date >= a && l.date <= z);
+  const extra = logs.reduce((t, l) => t + toW(num(l.amount), l.currency || wCur(w), w, rateOn(l.date)), 0);
+  const pays = db.txns.filter(t => t.workerId === w.id && t.date >= a && t.date <= z);
+  const paid = pays.reduce((t, x) => t + toW(num(x.amount), x.currency || 'USD', w, tRate(x)), 0);
+  const adv = pays.filter(x => x.payKind === 'advance').reduce((t, x) => t + toW(num(x.amount), x.currency || 'USD', w, tRate(x)), 0);
+  return { earned: earned + extra, base: earned, extra, paid, adv, days, bal: earned + extra - paid, cur: wCur(w) };
+}
+const balTxt = (b, cur) => Math.abs(b) < (cur === 'SLSH' ? 500 : 0.05) ? 'Settled' : b > 0 ? `Owed ${money(b, cur)}` : `Advance ${money(-b, cur)} not yet earned`;
+function vLabour() {
+  const act = W().filter(isActiveW).sort((a, b) => a.name.localeCompare(b.name)), past = W().filter(w => !isActiveW(w)).sort((a, b) => (curPer(b).end || '').localeCompare(curPer(a).end || ''));
+  const ym = today().slice(0, 7), [ma, mz] = [ym + '-01', today()];
+  const tot = inBoth(() => { let owed = 0, adv = 0, paidM = 0; W().forEach(w => { const T = wTotals(w), c = wCur(w); const cv = v => conv(v, c, ui.rcur, curRate()) || 0; if (T.bal > 0) owed += cv(T.bal); else adv += cv(-T.bal); }); db.txns.filter(t => t.workerId && t.date >= ma).forEach(t => { const v = toRep(t); if (v != null) paidM += v; }); return { owed, adv, paidM }; });
+  const both = k => `<span class="v" style="font-size:15px">${money(tot[ui.rcur][k])}</span><span class="s" style="font-size:12px">${money(tot[ui.rcur === 'USD' ? 'SLSH' : 'USD'][k], ui.rcur === 'USD' ? 'SLSH' : 'USD')}</span>`;
+  const daily = act.filter(w => curPer(w).payType === 'daily'), ad = ui.attDate || today(), A = (db.att || {})[ad] || {};
+  const attRow = w => { const v = A[w.id]; const b = (x, l) => `<button type="button" class="${String(v || 0) === x ? 'on' : ''}" data-act="att" data-w="${w.id}" data-v="${x}" aria-pressed="${String(v || 0) === x}">${l}</button>`; return `<div class="between" style="gap:8px"><span class="t" style="font-size:14px;flex:1;min-width:0">${esc(w.name)}</span><div class="seg" role="group" aria-label="${esc(w.name)} attendance" style="width:auto;flex:none">${b('1', 'Present')}${b('0.5', '½ day')}${b('0', 'Absent')}</div></div>`; };
+  const wRow = w => { const T = wTotals(w), p = curPer(w); return `<a class="item" href="#worker/${w.id}"><span class="main"><span class="t">${esc(w.name)}</span><span class="s">${esc([w.role, termsText(p)].filter(Boolean).join(' · '))}</span><span class="s">${isActiveW(w) ? 'Since ' + fd(p.start) : 'Left ' + fdy(p.end)}${T.bal > 0.5 ? ` · <strong>owed ${money(T.bal, T.cur)}</strong>` : T.bal < -0.5 ? ` · <span class="neg">advance ${money(-T.bal, T.cur)}</span>` : ''}</span></span>${ic('chev', 18, 2)}</a>`; };
+  return `<div class="between"><h1>Labour</h1><a class="btn pri sm" href="#workeredit/new">${ic('plus', 16, 2.2)}Add worker</a></div>
+  <div class="between"><span class="lbl">Main currency</span>${curToggle()}</div>
+  <div class="tiles"><div class="tile"><span class="k">Working now</span><span class="v">${act.length}</span></div><div class="tile"><span class="k">Owed to workers</span>${both('owed')}</div><div class="tile"><span class="k">Paid this month</span>${both('paidM')}</div></div>
+  ${tot[ui.rcur].adv > 0.5 ? `<p class="s" style="margin:-6px 0 0">Advances not yet earned: ${money(tot[ui.rcur].adv)}</p>` : ''}
+  <div class="g2"><a class="btn pri" href="#payroll">Pay day</a><a class="btn" href="#expenses?cat=${encodeURIComponent(defaultExp())}">Labour costs</a></div>
+  ${daily.length ? `<div class="card" style="gap:10px"><div class="between"><span class="t">Attendance</span><input type="date" id="att_date" value="${esc(ad)}" style="width:auto;min-height:40px"></div>${daily.map(attRow).join('')}<span class="hint">For daily-wage workers. Wages are earned for each day marked present (½ day = half).${Object.keys(A).length ? '' : ' Not taken yet for this day.'}</span></div>` : ''}
+  <p class="sec">Working now (${act.length})</p>${act.length ? `<div class="list">${act.map(wRow).join('')}</div>` : `<div class="empty">No workers yet. Add one with their pay terms; you can record attendance, advances and payments for them.</div>`}
+  ${past.length ? `<details><summary class="sec" style="cursor:pointer;min-height:44px;display:flex;align-items:center">Former workers (${past.length})</summary><div class="list">${past.map(wRow).join('')}</div></details>` : ''}`;
+}
+function vWorker(id) {
+  const w = workerById(id); if (!w) return vMissing();
+  const p = curPer(w), T = wTotals(w), on = isActiveW(w), cur = T.cur;
+  const ym = today().slice(0, 7), M = wTotals(w, ym + '-01', today());
+  const pays = db.txns.filter(t => t.workerId === w.id).sort(byDateDesc), logs = (db.wlog || []).filter(l => l.wid === w.id).sort(byDateDesc);
+  const att30 = p.payType === 'daily' ? Array.from({ length: 30 }, (_, i) => addDays(today(), -29 + i)).map(d => { const v = ((db.att || {})[d] || {})[w.id]; return `<span title="${fd(d)}" style="width:18px;height:18px;border-radius:4px;display:inline-block;background:${v == 1 ? 'var(--acc)' : v == 0.5 ? 'var(--warn)' : '#E5E8E1'}"></span>`; }).join('') : '';
+  return `${back('#labour', 'Labour')}
+  <div class="between" style="align-items:flex-end"><div class="col"><span class="eyebrow">${esc(w.role || 'Worker')}${on ? '' : ' · former worker'}</span><h1>${esc(w.name)}</h1></div><a class="ib" href="#workeredit/${w.id}" aria-label="Edit worker">${ic('edit', 20)}</a></div>
+  ${w.phone ? `<a class="s" href="tel:${esc(w.phone.replace(/[^\d+]/g, ''))}" style="min-height:36px;display:flex;align-items:center">📞 ${esc(w.phone)}</a>` : ''}
+  <div class="tiles"><div class="tile"><span class="k">Earned</span><span class="v" style="font-size:15px">${money(T.earned, cur)}</span></div><div class="tile"><span class="k">Paid</span><span class="v" style="font-size:15px">${money(T.paid, cur)}</span></div><div class="tile"><span class="k">${T.bal >= 0 ? 'Owed to worker' : 'Advance ahead'}</span><span class="v" style="font-size:15px;${T.bal < -0.5 ? 'color:var(--bad)' : ''}">${money(Math.abs(T.bal), cur)}</span></div></div>
+  <span class="s">${esc(termsText(p))}${p.payType === 'daily' ? ` · ${fmt(T.days)} days worked in total` : ''} · this month: earned ${money(M.earned, cur)}, paid ${money(M.paid, cur)}</span>
+  <div class="g2"><a class="btn pri" href="#wpay/${w.id}">Pay</a><a class="btn" href="#wpay/${w.id}?kind=advance">Give advance</a></div>
+  <div class="g2"><a class="btn" href="#wlog/${w.id}">Add work / bonus owed</a>${on ? `<a class="btn" href="#wend/${w.id}">End employment</a>` : `<a class="btn" href="#workeredit/${w.id}?rehire=1">Rehire</a>`}</div>
+  ${att30 ? `<div class="card" style="gap:6px"><span class="t">Last 30 days</span><div style="display:flex;flex-wrap:wrap;gap:3px">${att30}</div><span class="hint">Green present, orange ½ day, grey absent or not recorded.</span></div>` : ''}
+  <div class="card" style="gap:6px"><span class="t">Details</span>
+    ${w.ref ? `<span class="s">Reference / guarantor: ${esc(w.ref)}</span>` : ''}${w.home ? `<span class="s">Home area: ${esc(w.home)}</span>` : ''}
+    <span class="s">Employment: ${(w.periods || []).map(x => `${fdy(x.start)} – ${x.end ? fdy(x.end) : 'now'} (${esc(termsText(x))}${x.why ? ', ' + esc(x.why) : ''})`).join('; ')}</span>
+    ${w.notes ? `<span class="s" style="white-space:pre-wrap">${esc(w.notes)}</span>` : ''}</div>
+  <p class="sec">Payments (${pays.length})</p>${pays.length ? `<div class="list">${pays.map(t => `<a class="item" href="#txn/${t.id}"><span class="date">${fd(t.date)}</span><span class="main"><span class="t">${PAYKINDS[t.payKind] || 'Payment'}</span><span class="s">${esc([t.method, t.blockId ? (blockById(t.blockId) || {}).name : '', (t.notes || '').split('\n')[0]].filter(Boolean).join(' · '))}</span></span><span class="mono" style="font-weight:600">${money(num(t.amount), t.currency || 'USD')}</span></a>`).join('')}</div>` : '<div class="empty">No payments yet.</div>'}
+  ${logs.length ? `<p class="sec">Work and extras</p><div class="list">${logs.map(l => `<div class="item"><span class="date">${fd(l.date)}</span><span class="main"><span class="t">${esc(l.desc || 'Work')}</span></span><span class="mono">${num(l.amount) < 0 ? '−' : '+'}${money(Math.abs(num(l.amount)), l.currency || cur)}</span><button class="btn sm danger" data-act="wlogdel" data-id="${l.id}" aria-label="Delete">✕</button></div>`).join('')}</div>` : ''}
+  <button class="btn block" data-act="wprint">Print statement / PDF</button>
+  <div id="reportDoc" class="report" style="display:none">${workerStatement(w)}</div>`;
+}
+function workerStatement(w) {
+  const T = wTotals(w), cur = T.cur, rows = [];
+  (w.periods || []).forEach(p => { const r = earnedPeriod(w, p, '0000-01-01', today()); if (p.payType !== 'piece') rows.push([p.start, `${PAYTYPES[p.payType]} ${p.end ? fdy(p.start) + '–' + fdy(p.end) : 'from ' + fdy(p.start)}${p.payType === 'daily' ? ` (${fmt(r.days)} days)` : ''}`, toW(r.v, p.currency || 'SLSH', w), 0]); });
+  (db.wlog || []).filter(l => l.wid === w.id).forEach(l => rows.push([l.date, l.desc || 'Work / extra', toW(num(l.amount), l.currency || cur, w, rateOn(l.date)), 0]));
+  db.txns.filter(t => t.workerId === w.id).forEach(t => rows.push([t.date, (PAYKINDS[t.payKind] || 'Payment') + (t.method ? ' · ' + t.method : ''), 0, toW(num(t.amount), t.currency || 'USD', w, tRate(t))]));
+  rows.sort((a, b) => a[0].localeCompare(b[0]));
+  return `<h1>Worker statement — ${esc(w.name)}</h1><div class="sub">${esc(db.settings.farmName || '')} · ${esc(w.role || '')} · printed ${fdy(today())}</div>
+  <table><tr><th>Date</th><th>Item</th><th style="text-align:right">Earned</th><th style="text-align:right">Paid</th></tr>${rows.map(r => `<tr><td>${fdy(r[0])}</td><td>${esc(r[1])}</td><td style="text-align:right">${r[2] ? money(r[2], cur) : ''}</td><td style="text-align:right">${r[3] ? money(r[3], cur) : ''}</td></tr>`).join('')}
+  <tr><th colspan="2">Total</th><th style="text-align:right">${money(T.earned, cur)}</th><th style="text-align:right">${money(T.paid, cur)}</th></tr></table>
+  <p><b>${T.bal >= 0 ? 'Balance owed to worker' : 'Advance not yet earned'}: ${money(Math.abs(T.bal), cur)}</b></p>
+  <div class="foot">Monthly salaries are counted day by day within each calendar month. Daily wages count days marked present. Amounts paid in another currency are converted at the rate stored on the payment.</div>`;
+}
+let wdraft = null, wdraftKey = null;
+function initWDraft(id, q) {
+  if (id === 'new') return { id: null, name: '', phone: '', role: L('roles')[0] || '', ref: '', home: '', notes: '', start: today(), payType: 'daily', rate: '', currency: 'SLSH', from: today() };
+  const w = workerById(id); if (!w) return null; const p = curPer(w), re = q.get('rehire') === '1';
+  return { id: w.id, name: w.name, phone: w.phone || '', role: w.role || '', ref: w.ref || '', home: w.home || '', notes: w.notes || '', start: re ? today() : p.start, payType: p.payType || 'daily', rate: p.rate || '', currency: p.currency || 'SLSH', from: today(), rehire: re, orig: { payType: p.payType, rate: String(p.rate), currency: p.currency } };
+}
+function vWorkerEdit() {
+  const d = wdraft; if (!d) return vMissing();
+  const f = (k, label, extra = '', type = 'text') => `<div class="f"><label for="w_${k}">${label}</label><input id="w_${k}" type="${type}" data-wf="${k}" value="${esc(d[k])}" ${extra}></div>`;
+  const changed = d.id && !d.rehire && (d.payType !== d.orig.payType || String(d.rate) !== d.orig.rate || d.currency !== d.orig.currency);
+  return `${back(d.id ? '#worker/' + d.id : '#labour', d.id ? d.name : 'Labour')}<h1>${d.rehire ? 'Rehire ' + esc(d.name) : d.id ? 'Edit worker' : 'Add worker'}</h1>
+  <div class="form">
+    ${f('name', 'Full name', 'autocomplete="off"')}
+    <div class="g2">${f('phone', 'Phone', 'inputmode="tel" placeholder="e.g. 063…"')}<div class="f"><label for="w_role">Job</label><select id="w_role" data-wf="role" data-list="roles">${opts('roles', d.role, 'Choose…')}</select></div></div>
+    <div class="g2">${f('ref', 'Reference / guarantor', 'placeholder="name and phone"')}${f('home', 'Home area (optional)')}</div>
+    ${!d.id || d.rehire ? f('start', d.rehire ? 'Starts again on' : 'Start date', '', 'date') : ''}
+    <div class="f"><span class="lbl">Pay</span><div class="seg" role="group" aria-label="Pay type">${Object.entries(PAYTYPES).map(([k, l]) => `<button type="button" class="${d.payType === k ? 'on' : ''}" data-act="wtype" data-v="${k}" aria-pressed="${d.payType === k}">${l.split(' ')[0] === 'Piece' ? 'Piece / task' : l.split(' ')[0]}</button>`).join('')}</div></div>
+    ${d.payType !== 'piece' ? `<div class="g2">${f('rate', d.payType === 'monthly' ? 'Salary per month' : 'Wage per day', 'inputmode="decimal"')}<div class="f"><label for="w_currency">Currency</label><select id="w_currency" data-wf="currency"><option ${d.currency === 'SLSH' ? 'selected' : ''}>SLSH</option><option ${d.currency === 'USD' ? 'selected' : ''}>USD</option></select></div></div>`
+      : `<span class="hint">Piece-rate workers earn what you enter under "Add work" (for example 120 crates × 500). <select id="w_currency" data-wf="currency" aria-label="Currency" style="width:auto;display:inline-block;min-height:36px"><option ${d.currency === 'SLSH' ? 'selected' : ''}>SLSH</option><option ${d.currency === 'USD' ? 'selected' : ''}>USD</option></select></span>`}
+    ${changed ? f('from', 'New pay applies from', '', 'date') + '<span class="hint" style="margin-top:-8px">Earlier days keep the old pay.</span>' : ''}
+    <div class="f"><label for="w_notes">Notes</label><textarea id="w_notes" data-wf="notes" placeholder="e.g. agreed food allowance, ID seen, skills">${esc(d.notes)}</textarea></div>
+    <button class="btn pri block" data-act="wsave">${d.rehire ? 'Rehire' : 'Save worker'}</button>
+    ${d.id && !d.rehire && !db.txns.some(t => t.workerId === d.id) ? `<button class="btn danger block" data-act="wdel">Delete worker</button>` : ''}
+  </div>`;
+}
+let wpdraft = null, wpdraftKey = null;
+function vWPay(id, q) {
+  const w = workerById(id); if (!w) return vMissing();
+  if (wpdraftKey !== location.hash) {
+    const T = wTotals(w), k = q.get('kind') || (isActiveW(w) ? 'wage' : 'final');
+    wpdraft = { kind: k, date: today(), amount: k === 'advance' ? '' : T.bal > 0 ? String(Math.round(T.bal * (T.cur === 'SLSH' ? 1 : 100)) / (T.cur === 'SLSH' ? 1 : 100)) : '', currency: T.cur, method: 'Cash', blockId: '', notes: '' };
+    wpdraftKey = location.hash;
+  }
+  const d = wpdraft, T = wTotals(w);
+  return `${back('#worker/' + w.id, w.name)}<h1>Pay ${esc(w.name)}</h1>
+  <div class="card" style="gap:4px"><span class="s">Earned ${money(T.earned, T.cur)} · paid ${money(T.paid, T.cur)}</span><span class="t">${T.bal >= 0 ? 'Owed now: ' + money(T.bal, T.cur) : 'Advance not yet earned: ' + money(-T.bal, T.cur)}</span></div>
+  <div class="form">
+    <div class="seg" role="group" aria-label="Payment type">${Object.entries(PAYKINDS).map(([k, l]) => `<button type="button" class="${d.kind === k ? 'on' : ''}" data-act="wpkind" data-v="${k}" aria-pressed="${d.kind === k}">${l.split(' ')[0]}</button>`).join('')}</div>
+    <div class="g2"><div class="f"><label for="wp_date">Date</label><input id="wp_date" type="date" data-wp="date" value="${esc(d.date)}"></div><div class="f"><label for="wp_amount">Amount</label><div class="row" style="flex-wrap:nowrap;gap:6px"><input id="wp_amount" inputmode="decimal" data-wp="amount" value="${esc(d.amount)}"><select id="wp_cur" data-wp="currency" aria-label="Currency" style="width:92px;flex:none"><option ${d.currency === 'SLSH' ? 'selected' : ''}>SLSH</option><option ${d.currency === 'USD' ? 'selected' : ''}>USD</option></select></div></div></div>
+    <div class="g2"><div class="f"><label for="wp_method">Paid by</label><select id="wp_method" data-wp="method" data-list="methods">${opts('methods', d.method)}</select></div><div class="f"><label for="wp_block">Charge to block</label><select id="wp_block" data-wp="blockId"><option value="">Whole farm</option>${db.blocks.map(b => `<option value="${b.id}" ${b.id === d.blockId ? 'selected' : ''}>${esc(blockLabel(b))}</option>`).join('')}</select></div></div>
+    <div class="f"><label for="wp_notes">Note</label><input id="wp_notes" data-wp="notes" value="${esc(d.notes)}" placeholder="e.g. November salary"></div>
+    <span class="hint">${d.kind === 'advance' ? 'An advance is paid before the work is done; it is taken off what the worker earns later.' : d.kind === 'final' ? 'Use when the worker leaves: pays what is owed up to the last day.' : 'Recorded in Money as a Labour expense.'}</span>
+    <button class="btn pri block" data-act="wpsave">Save payment</button></div>`;
+}
+function vWLog(id) {
+  const w = workerById(id); if (!w) return vMissing();
+  return `${back('#worker/' + w.id, w.name)}<h1>Add work or extra</h1>
+  <div class="form">
+    <div class="f"><label for="wl_date">Date</label><input id="wl_date" type="date" value="${today()}"></div>
+    <div class="f"><label for="wl_desc">What</label><input id="wl_desc" placeholder="e.g. Harvested tomatoes, overtime, bonus, deduction for loss"></div>
+    <div class="g3"><div class="f"><label for="wl_qty">Quantity</label><input id="wl_qty" inputmode="decimal" placeholder="optional"></div><div class="f"><label for="wl_rate">Rate</label><input id="wl_rate" inputmode="decimal" placeholder="per unit"></div><div class="f"><label for="wl_amount">Amount (${wCur(w)})</label><input id="wl_amount" inputmode="decimal"></div></div>
+    <span class="hint">Quantity × rate fills the amount. Use a minus amount for a deduction. This is money the worker has earned; pay it with Pay.</span>
+    <button class="btn pri block" data-act="wlogsave" data-id="${w.id}">Save</button></div>`;
+}
+function vWEnd(id) {
+  const w = workerById(id); if (!w) return vMissing();
+  const d = ui.wendDate || today(), T = wTotals(w, '0000-01-01', d);
+  return `${back('#worker/' + w.id, w.name)}<h1>End employment</h1>
+  <div class="form">
+    <div class="f"><label for="we_date">Last working day</label><input id="we_date" type="date" value="${esc(d)}"></div>
+    <div class="f"><label for="we_why">Reason</label><select id="we_why">${LEAVE_WHY.map(x => `<option>${x}</option>`).join('')}</select></div>
+    <div class="card" style="gap:4px"><span class="t">Final settlement up to ${fdy(d)}</span><span class="s">Earned ${money(T.earned, T.cur)} · paid ${money(T.paid, T.cur)}</span><span class="t" style="font-size:18px">${T.bal >= 0 ? 'To pay: ' + money(T.bal, T.cur) : 'Advance not earned: ' + money(-T.bal, T.cur)}</span>${T.bal < 0 ? '<span class="hint">The worker received more than they earned. Note how this was agreed.</span>' : ''}</div>
+    <button class="btn pri block" data-act="wend" data-id="${w.id}" data-pay="1">${T.bal > 0 ? 'End and pay final settlement' : 'End employment'}</button>
+    ${T.bal > 0 ? `<button class="btn block" data-act="wend" data-id="${w.id}">End now, pay later</button>` : ''}
+    <span class="hint">The worker moves to Former workers with their full history. You can rehire them later with one tap.</span></div>`;
+}
+function vPayroll() {
+  const list = W().map(w => ({ w, T: wTotals(w) })).filter(x => x.T.bal > 0.5 && (isActiveW(x.w) || x.T.bal > 0.5)).sort((a, b) => a.w.name.localeCompare(b.w.name));
+  return `${back('#labour', 'Labour')}<h1>Pay day</h1>
+  ${list.length ? `<div class="list">${list.map(({ w, T }) => `<div class="item"><span class="main"><span class="t">${esc(w.name)}</span><span class="s">${esc(termsText(curPer(w)))}${isActiveW(w) ? '' : ' · left ' + fd(curPer(w).end)}</span></span><span class="col" style="align-items:flex-end;gap:4px"><span class="mono" style="font-weight:700">${money(T.bal, T.cur)}</span><button class="btn sm pri" data-act="payone" data-id="${w.id}">Pay</button></span></div>`).join('')}</div>
+    <button class="btn pri block" data-act="payall">Pay everyone in full (cash, today)</button><span class="hint">Each payment is saved as a Labour expense in Money. Tap a name's Pay to change the amount or method.</span>` : '<div class="empty">Nobody is owed anything right now.</div>'}`;
+}
+function payWorker(w, amt, cur, kind, date, method, blockId, notes) {
+  const r = rateOn(date) || curRate();
+  db.txns.push({ id: uid(), created: Date.now(), kind: 'expense', category: defaultExp(), date, amount: cur === 'SLSH' ? Math.round(amt) : r2(amt), currency: cur, rate: r || '', party: w.name, method: method || 'Cash', blockId: blockId || '', crop: '', qty: '', unit: '', price: '', credit: false, due: '', payments: [], notes: notes || PAYKINDS[kind], workerId: w.id, payKind: kind });
+}
+Object.assign(ACTS, {
+  att: el => { const m = attOf(ui.attDate || today()); m[el.dataset.w] = num(el.dataset.v); save(); render(); },
+  wtype: el => { wdraft.payType = el.dataset.v; render(); },
+  wsave: () => {
+    const d = wdraft; if (!d.name.trim()) return toast('Enter the name.');
+    if (d.payType !== 'piece' && !(num(d.rate) > 0)) return toast(d.payType === 'monthly' ? 'Enter the monthly salary.' : 'Enter the daily wage.');
+    if (d.currency === 'USD' && false) return;
+    const per = { start: d.start, end: '', payType: d.payType, rate: d.payType === 'piece' ? '' : num(d.rate), currency: d.currency };
+    db.workers = W();
+    if (!d.id) {
+      const dup = W().find(w => w.name.trim().toLowerCase() === d.name.trim().toLowerCase());
+      if (dup && !isActiveW(dup)) { toast(`${dup.name} is a former worker — use Rehire on their page to keep one history.`); return go('#worker/' + dup.id); }
+      const w = { id: uid(), created: Date.now(), name: d.name.trim(), phone: d.phone, role: d.role, ref: d.ref, home: d.home, notes: d.notes, periods: [per] };
+      db.workers.push(w); save(); wdraftKey = null; toast('Worker added'); return go('#worker/' + w.id);
+    }
+    const w = workerById(d.id); Object.assign(w, { name: d.name.trim(), phone: d.phone, role: d.role, ref: d.ref, home: d.home, notes: d.notes });
+    if (d.rehire) w.periods.push(per);
+    else {
+      const p = curPer(w), changed = d.payType !== d.orig.payType || String(d.rate) !== d.orig.rate || d.currency !== d.orig.currency;
+      if (changed) {
+        if (!d.from || d.from <= p.start) Object.assign(p, { payType: per.payType, rate: per.rate, currency: per.currency });
+        else { p.end = addDays(d.from, -1); w.periods.push(Object.assign({}, per, { start: d.from })); }
+      }
+    }
+    db.txns.forEach(t => { if (t.workerId === w.id) t.party = w.name; });
+    save(); wdraftKey = null; toast(d.rehire ? 'Rehired' : 'Saved'); go('#worker/' + w.id);
+  },
+  wdel: async () => { if (!await ask('Delete this worker and their attendance?', 'Delete')) return; db.workers = W().filter(w => w.id !== wdraft.id); Object.values(db.att || {}).forEach(m => delete m[wdraft.id]); db.wlog = (db.wlog || []).filter(l => l.wid !== wdraft.id); save(); wdraftKey = null; go('#labour'); },
+  wpkind: el => { wpdraft.kind = el.dataset.v; if (el.dataset.v === 'advance') wpdraft.amount = ''; render(); },
+  wpsave: () => {
+    const w = workerById(route().parts[1]), d = wpdraft; if (!w) return;
+    if (!(num(d.amount) > 0)) return toast('Enter the amount.');
+    if (d.currency !== 'USD' && !(rateOn(d.date) || curRate()) && d.currency !== wCur(w)) return toast('Set the exchange rate on the Money screen first.');
+    payWorker(w, num(d.amount), d.currency, d.kind, d.date, d.method, d.blockId, d.notes);
+    if (d.kind === 'final' && isActiveW(w)) curPer(w).end = d.date < curPer(w).start ? curPer(w).start : d.date;
+    save(); wpdraftKey = null; toast('Payment saved'); go('#worker/' + w.id);
+  },
+  wlogsave: el => {
+    const w = workerById(el.dataset.id), a = val('wl_amount'), q = num(val('wl_qty')), r = num(val('wl_rate'));
+    const amt = a !== '' ? num(a) : q * r; if (!amt) return toast('Enter the amount, or quantity and rate.');
+    (db.wlog = db.wlog || []).push({ id: uid(), wid: w.id, date: val('wl_date') || today(), desc: val('wl_desc') + (q && r ? ` (${fmt(q)} × ${fmt(r)})` : ''), amount: amt, currency: wCur(w) });
+    save(); toast('Saved'); go('#worker/' + w.id);
+  },
+  wlogdel: async el => { if (!await ask('Delete this entry?', 'Delete')) return; db.wlog = db.wlog.filter(l => l.id !== el.dataset.id); save(); render(); },
+  wend: el => {
+    const w = workerById(el.dataset.id), d = val('we_date') || today(), p = curPer(w);
+    if (d < p.start) return toast('The last day is before the start date.');
+    p.end = d; p.why = val('we_why'); save(); ui.wendDate = '';
+    const T = wTotals(w);
+    if (el.dataset.pay && T.bal > 0) { wpdraftKey = null; return go(`#wpay/${w.id}?kind=final`); }
+    toast(`${w.name} moved to former workers`); go('#labour');
+  },
+  wprint: async () => { const doc = document.getElementById('reportDoc'); doc.style.display = ''; const back_ = () => { doc.style.display = 'none'; window.removeEventListener('afterprint', back_); }; window.addEventListener('afterprint', back_); try { window.print(); } catch (e) { back_(); } setTimeout(() => { if (!window.matchMedia('print').matches) doc.style.display = 'none'; }, 60000); },
+  payone: el => { wpdraftKey = null; go('#wpay/' + el.dataset.id); },
+  payall: async () => {
+    const list = W().map(w => ({ w, T: wTotals(w) })).filter(x => x.T.bal > 0.5);
+    if (!await ask(`Pay ${list.length} worker${list.length > 1 ? 's' : ''} in full, in cash, today?`, 'Pay all')) return;
+    list.forEach(({ w, T }) => { payWorker(w, T.bal, T.cur, isActiveW(w) ? 'wage' : 'final', today(), 'Cash', '', ''); });
+    save(); toast('Payments saved'); go('#labour');
+  }
+});
+document.addEventListener('input', e => {
+  const el = e.target, d = el.dataset; if (!d) return;
+  if (d.wf !== undefined && wdraft) { wdraft[d.wf] = el.value; if (d.wf === 'rate' || d.wf === 'currency') { const ch = wdraft.id && !wdraft.rehire && (wdraft.payType !== wdraft.orig.payType || String(wdraft.rate) !== wdraft.orig.rate || wdraft.currency !== wdraft.orig.currency); if (ch !== !!document.getElementById('w_from')) { const id = el.id; render(); const n = document.getElementById(id); if (n) { n.focus(); try { n.setSelectionRange(n.value.length, n.value.length); } catch (x) { } } } } }
+  else if (d.wp !== undefined && wpdraft) wpdraft[d.wp] = el.value;
+  else if (el.id === 'wl_qty' || el.id === 'wl_rate') { const q = num(val('wl_qty')), r = num(val('wl_rate')); if (q && r) document.getElementById('wl_amount').value = r2(q * r); }
+});
+document.addEventListener('change', e => {
+  const el = e.target;
+  if (el.id === 'att_date') { ui.attDate = el.value || today(); render(); }
+  if (el.id === 'we_date') { ui.wendDate = el.value; const s = window.scrollY; render(); window.scrollTo(0, s); }
+});
+
+/* ---------- itemised expenses ---------- */
+function expItem(t) { const s = t.stockId && stockById(t.stockId); return (s ? s.name : '') || (t.workerId && workerById(t.workerId) ? (PAYKINDS[t.payKind] || 'Payment') + ' — ' + workerById(t.workerId).name : '') || (t.notes || '').split('\n')[0] || t.category; }
+function vExpenses(q) {
+  const per = ui.rpperiod || 'month', [a, z] = periodRange(per), cat = q.get('cat') || ui.excat || '';
+  const all = db.txns.filter(t => t.kind === 'expense' && t.date >= a && t.date <= z);
+  const cats = [...new Set(all.map(t => t.category))].sort();
+  const list = all.filter(t => !cat || t.category === cat).sort((x, y) => ui.exsort === 'amount' ? (toRep(y) || 0) - (toRep(x) || 0) : y.date.localeCompare(x.date));
+  const groups = {}; list.forEach(t => (groups[t.category] = groups[t.category] || []).push(t));
+  const sum = l => l.reduce((s, t) => s + (toRep(t) || 0), 0), miss = list.filter(t => toRep(t) == null).length;
+  const rows = l => l.map(t => `<tr data-href="#txn/${t.id}"><td>${fdy(t.date)}</td><td><a href="#txn/${t.id}">${esc(expItem(t))}</a>${t.party && !t.workerId ? `<br><span class="sub">${esc(t.party)}</span>` : ''}${t.blockId ? `<br><span class="sub">${esc((blockById(t.blockId) || {}).name || '')}</span>` : ''}</td><td style="text-align:right;white-space:nowrap">${money(num(t.amount), t.currency || 'USD')}${(t.currency || 'USD') !== ui.rcur && toRep(t) != null ? `<br><span class="sub">${money(toRep(t))}</span>` : ''}${t.credit && balanceOf(t) > 0 ? `<br><span class="sub neg">owing ${money(balanceOf(t), t.currency || 'USD')}</span>` : ''}</td></tr>`).join('');
+  const doc = `<div id="reportDoc" class="report"><h1>Expenses — item by item</h1><div class="sub">${esc(db.settings.farmName || '')} · ${PERIODS[per]} (${fdy(a)} – ${fdy(z > today() ? today() : z)})${cat ? ' · ' + esc(cat) : ''} · printed ${fdy(today())}</div>
+    ${list.length ? Object.entries(groups).map(([c, l]) => `<h2>${esc(c)} — ${money(sum(l))}</h2><table><tr><th style="width:80px">Date</th><th>Item / supplier / block</th><th style="text-align:right">Amount</th></tr>${rows(l)}</table>`).join('') + `<p><b>Total: ${money(sum(list))}</b> (${list.length} item${list.length > 1 ? 's' : ''})</p>` : '<p class="sub">No expenses in this period.</p>'}
+    <div class="foot">Converted to ${ui.rcur} at the rate stored on each transaction.${miss ? ` ${miss} item(s) have no exchange rate and are not in the totals.` : ''}</div></div>`;
+  return `<div class="noprint">${back('#reports', 'Reports')}<h1>Expenses</h1>
+    <div class="between"><span class="lbl">Show in</span>${curToggle()}</div>${periodChips('rpperiod')}
+    <div class="g2"><div class="f"><label for="ex_cat">Category</label><select id="ex_cat" data-ui="excat"><option value="">All categories</option>${cats.map(c => `<option ${c === cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div><div class="f"><label for="ex_sort">Sort by</label><select id="ex_sort" data-ui="exsort"><option value="date">Newest first</option><option value="amount" ${ui.exsort === 'amount' ? 'selected' : ''}>Largest first</option></select></div></div>
+    <div class="g2"><button class="btn pri" data-act="supprint">Print / Save as PDF</button><a class="btn" href="#txn/new?kind=expense">${ic('plus', 16, 2.2)}Add expense</a></div>
+    <span class="hint">Tap any item to open and change it.</span></div>${doc}`;
+}
+document.addEventListener('click', e => { const tr = e.target.closest('tr[data-href]'); if (tr && !e.target.closest('a')) go(tr.dataset.href); });
+(function () { const st = document.createElement('style'); st.textContent = 'nav.tabs{grid-template-columns:repeat(7,minmax(0,1fr))!important}nav.tabs a{font-size:10px!important}#reportDoc tr[data-href]{cursor:pointer}'; document.head.appendChild(st); })();
 
 /* ---------- AI actions ---------- */
 function tinyTestImage() {
